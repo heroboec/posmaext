@@ -7,6 +7,13 @@ const scReviewJobRequests = new Map();
 const scNode = (tag, text, parent) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; parent?.append(node); return node; };
 const scNotice = text => { document.getElementById('notice').textContent = text; };
 const scValue = value => value === null || value === undefined ? 'Нет данных' : String(value);
+function scScreenshotURL(check) {
+  if (!['not_found', 'unavailable'].includes(check?.status) || typeof check.screenshot?.url !== 'string') return null;
+  try {
+    const url = new URL(check.screenshot.url);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch (_) { return null; }
+}
 function scRequestStatus(job) {
   const read = job.requestAction === 'sc-refresh', attempts = PM_SOCIAL.retryLimit + 1;
   if (job.requestState === 'queued') return `${read ? 'В очереди получения результата' : 'В очереди отправки'} · общий лимит 3 запроса/с`;
@@ -93,7 +100,15 @@ function scReviewRender() {
     const body = scNode('tbody', undefined, table);
     for (const job of entry.jobs) {
       const tr = scNode('tr', undefined, body);
-      scNode('td', job.query.identifier, tr).className = 'login';
+      const login = scNode('td', undefined, tr); login.className = 'login';
+      const screenshot = scScreenshotURL(job.check);
+      if (screenshot) {
+        const link = scNode('a', job.query.identifier, login);
+        link.href = screenshot; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        link.title = 'Открыть скриншот проверки в новой вкладке';
+      } else {
+        login.textContent = job.query.identifier;
+      }
       scNode('td', scRequestStatus(job), tr);
       for (const [field] of fields) scNode('td', scValue(job.check?.result?.data?.[field]), tr);
       const detail = [

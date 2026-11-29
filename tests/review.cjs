@@ -30,6 +30,50 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('not_found identifier links to the public screenshot in a separate tab without fetching the image', async () => {
+  const profile = job('not_found');
+  profile.check.result = null;
+  profile.check.screenshot = { url: 'https://images.example.test/check/synthetic.png?signature=synthetic' };
+  const s = await review([profile]);
+  try {
+    Object.defineProperty(s.w.document, 'hidden', { value: false, configurable: true });
+    const link = s.w.document.querySelector('td.login a');
+    assert.equal(link.textContent, profile.query.identifier);
+    assert.equal(link.href, profile.check.screenshot.url);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.match(link.title, /скриншот/);
+    assert.equal(s.w.document.querySelector('img'), null);
+    assert.equal(s.messages.some(m => ['sc-submit', 'sc-refresh'].includes(m.action)), false);
+    delete s.pack.entries[0].jobs[0].check.screenshot;
+    await s.intervals[0](); await settle();
+    assert.equal(s.w.document.querySelector('td.login a'), null, 'Redraw must remove a stale screenshot link');
+    assert.equal(s.w.document.querySelector('td.login').textContent, profile.query.identifier);
+    s.pack.entries[0].jobs[0].check.status = 'unavailable';
+    s.pack.entries[0].jobs[0].check.screenshot = { url: 'https://images.example.test/unavailable.png' };
+    await s.intervals[0](); await settle();
+    assert.equal(s.w.document.querySelector('td.login a').href, 'https://images.example.test/unavailable.png');
+  } finally { s.dom.window.close(); }
+});
+test('missing, unsafe screenshot URLs and other statuses leave the identifier as plain text', async () => {
+  const profiles = [undefined, null, {}, { url: '' }, { url: '/relative.png' },
+    { url: 'javascript:alert(1)' }, { url: 'data:image/png;base64,synthetic' },
+    { url: 'https://user:password@images.example.test/test.png' }, { url: 123 }]
+    .map(screenshot => {
+      const profile = job('not_found'); profile.check.screenshot = screenshot; return profile;
+    });
+  for (const status of ['found', 'pending', 'running', 'failed']) {
+    const profile = job(status);
+    profile.check.screenshot = { url: 'https://images.example.test/test.png' };
+    profiles.push(profile);
+  }
+  const s = await review(profiles);
+  try {
+    assert.equal(s.w.document.querySelectorAll('td.login').length, profiles.length);
+    assert.equal(s.w.document.querySelector('td.login a'), null);
+    for (const cell of s.w.document.querySelectorAll('td.login')) assert.equal(cell.textContent, 'test_profile');
+  } finally { s.dom.window.close(); }
+});
 test('account table keeps login in each row and omits avatar, link, name and bio', async () => {
   const profile = job('found');
   Object.assign(profile.check.result.data, { avatar_url: 'https://example.test/avatar', profile_url: 'https://example.test/profile',
