@@ -14,7 +14,7 @@ async function review(jobs, failSubmit = false, extra = {}) {
   w.setInterval = fn => { intervals.push(fn); return 1; };
   w.chrome = { runtime: { connect: () => ({ onDisconnect: { addListener() {} }, disconnect() {} }), sendMessage: async msg => {
     messages.push(msg);
-    if (msg.action === 'sc-list') return { ok: true, packages: [] };
+    if (msg.action === 'sc-list') return { ok: true, packages: extra.packages || [] };
     if (msg.action === 'sc-get') return { ok: true, package: structuredClone(pack), sameStore: true, apiQueue: extra.apiQueue };
     if (msg.action === 'sc-diagnostics') return { ok: true, diagnostics: extra.diagnostics || { available: false, rowChoices: [], rows: [], ai: [], social: [] } };
     if (msg.action === 'ai-manual-preview') return { ok: true, rows: [{ index: 1, value: 'mail@example.test|manual_profile|SYNTHETIC_PASSWORD' },
@@ -30,6 +30,27 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('open review omits package history and supplier descriptions while preserving title, results and stored data', async () => {
+  const s = await review([job('found')], false, {
+    packages: [{ id: 'synthetic-old', created: 1000000, count: 10 }],
+    entry: { title: 'Synthetic generated title', description: 'Synthetic supplier description',
+      properties: [{ label: 'Описание товара:', value: 'Synthetic fallback description' }] },
+  });
+  try {
+    assert.equal(s.w.document.querySelector('nav'), null);
+    assert.equal(s.w.document.querySelector('#packages'), null);
+    assert.equal(s.w.document.querySelector('article h3').textContent, 'Synthetic generated title');
+    assert.doesNotMatch(s.w.document.getElementById('entries').textContent, /Synthetic supplier description|Synthetic fallback description/);
+    assert.ok(s.w.document.querySelector('.accounts-table'));
+    assert.ok(s.w.document.querySelector('.accept'));
+    assert.equal(s.pack.entries[0].description, 'Synthetic supplier description');
+    delete s.pack.entries[0].description;
+    Object.defineProperty(s.w.document, 'hidden', { value: false, configurable: true });
+    await s.intervals[0](); await settle();
+    assert.doesNotMatch(s.w.document.getElementById('entries').textContent, /Synthetic fallback description|Описание товара в разметке не найдено/);
+    assert.equal(s.messages.some(m => m.action === 'sc-delete'), false);
+  } finally { s.dom.window.close(); }
+});
 test('not_found identifier links to the public screenshot in a separate tab without fetching the image', async () => {
   const profile = job('not_found');
   profile.check.result = null;
@@ -127,7 +148,9 @@ test('automatic review submits ready logins but does not retry an unclassified l
   const j = { query: job('pending').query, key: 'synthetic-key', attempted: true, error: 'Synthetic network error' };
   const s = await review([j], false, { auto: true, entry: { title: 'Synthetic title', description: 'Synthetic multiline\ndescription' } });
   try {
-    assert.match(s.w.document.querySelector('.description').textContent, /Synthetic multiline/);
+    assert.equal(s.w.document.querySelector('h3').textContent, 'Synthetic title');
+    assert.equal(s.w.document.querySelector('.description'), null);
+    assert.doesNotMatch(s.w.document.getElementById('entries').textContent, /Synthetic multiline/);
     assert.match(s.w.document.querySelector('.accounts-table tbody tr').textContent, /test_profile/);
     assert.equal(s.messages.some(m => m.action === 'sc-submit'), false);
     s.pack.entries[0].jobs.push({ query: { ...j.query, identifier: 'second_profile' }, key: 'second-key' });

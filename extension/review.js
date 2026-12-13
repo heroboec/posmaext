@@ -82,8 +82,6 @@ function scReviewRender() {
     scNode('h2', `Заявка #${entry.bidId} — ${scBidStatuses[entry.status] || entry.status}`, article);
     scNode('p', `${entry.category} / ${entry.subcategory || 'Подкатегория не указана'}`, article);
     if (entry.title) scNode('h3', entry.title, article);
-    const description = entry.description || entry.properties.find(p => p.label.replace(/[:\s]+$/, '') === 'Описание товара')?.value;
-    scNode('p', description || 'Описание товара в разметке не найдено', article).className = 'description';
     scNode('p', `${entry.jobs.length} аккаунтов · ${entry.pageRows ?? '—'} полных строк в разметке`, article);
     if (entry.extractionState === 'pending') scNode('p', 'ИИ определяет логины: первая попытка и до 3 повторов. Уже найденные логины проверяются независимо. Если подготовка прервана, нажмите «Повторить извлечение».', article);
     if (entry.extractionError) scNode('p', entry.extractionError, article).className = 'error';
@@ -233,11 +231,14 @@ document.getElementById('delete').onclick = async () => {
 };
 async function scReviewInit() {
   const result = await scReviewMessage({ action: 'sc-list' });
-  const nav = document.getElementById('packages');
-  for (const pack of result.packages) {
-    const a = scNode('a', `${new Date(pack.created).toLocaleString('ru')} (${pack.count})`, nav); a.href = 'review.html?id=' + encodeURIComponent(pack.id);
+  if (!scReviewId) {
+    const nav = scNode('nav', undefined, document.getElementById('entries'));
+    nav.setAttribute('aria-label', 'Сохранённые пакеты');
+    for (const pack of result.packages) {
+      const a = scNode('a', `${new Date(pack.created).toLocaleString('ru')} (${pack.count})`, nav); a.href = 'review.html?id=' + encodeURIComponent(pack.id);
+    }
+    if (!result.packages.length) scNotice('Сохранённых пакетов нет. Начните подготовку в списке заявок.');
   }
-  if (!result.packages.length) scNotice('Сохранённых пакетов нет. Начните подготовку в списке заявок.');
   if (scReviewId) { scReviewConnect(); await scReviewLoad(); await scReviewAutomatic(); }
 }
 scReviewInit().catch(e => scNotice(e.message));
