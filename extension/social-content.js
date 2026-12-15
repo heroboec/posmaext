@@ -62,8 +62,9 @@ function pmSocialMetadata(item, platform) {
   const title = item.row.querySelector('.bids-item-title')?.textContent.trim() || '';
   const format = properties.find(p => /^(формат(?:\s+(?:товара|аккаунта|данных))?|format)\s*:?\s*$/i.test(p.label))?.value || '';
   const categorySpans = item.row.querySelectorAll('[data-section-category] span');
-  return { bidId: item.bidId, status: item.select.value, category: pmGetRowCategory(item.row)?.name || '',
-    subcategory: (item.row.querySelector('[data-section-subcategory]')?.textContent || categorySpans[1]?.textContent || '').replace(/^[\s\\/]+/, '').trim(),
+  const category = pmGetRowCategory(item.row);
+  return { bidId: item.bidId, status: item.select.value, category: category?.name || '',
+    subcategory: (item.row.querySelector('[data-section-subcategory]')?.textContent || categorySpans[1]?.textContent || category?.subcategory || '').replace(/^[\s\\/]+/, '').trim(),
     platform, title, description, format, properties };
 }
 function pmSocialAccountPreview(item) {

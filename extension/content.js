@@ -16,11 +16,32 @@ function pmUrlMatches() {
 
 // ── Filter panel ──────────────────────────────────────────────────────────────
 
+const PM_CATEGORY_ICON_ROOTS = {
+  facebook: 'Facebook', instagram: 'Instagram', gmail: 'Gmail',
+  twitter: 'x.com(Twitter)', tiktok: 'TikTok', reddit: 'Reddit',
+  youtube: 'YouTube', telegram: 'Telegram', linkedin: 'LinkedIn',
+  vk: 'ВКонтакте', 'drugie-pochty': 'Другие почты', 'drugie-akkaunty': 'Другие аккаунты',
+};
 function pmGetRowCategory(tr) {
   const div = tr.querySelector('div[data-section-category]');
   if (!div) return null;
   const name = div.querySelector('span')?.textContent.trim();
   const icon = div.querySelector('img')?.getAttribute('src');
+  // The site sometimes puts a leaf category in the first span. Its icon path
+  // still explicitly identifies the parent: /img/icons/facebook/foradvertising.png.
+  if (icon) {
+    try {
+      const url = new URL(icon, location.href);
+      const match = url.origin === location.origin && url.pathname.match(/^\/img\/icons\/([a-z0-9-]+)\/[^/]+(?:\/[^/]+)*\.(?:png|svg|webp|gif)$/i);
+      const root = match?.[1].toLowerCase();
+      if (root && PM_CATEGORY_ICON_ROOTS[root]) {
+        return { name: PM_CATEGORY_ICON_ROOTS[root], icon: `/img/icons/${root}.png`, subcategory: name || '' };
+      }
+      if (url.origin === location.origin && /^\/img\/icons\/gmail\.png$/i.test(url.pathname) && /^gmail$/i.test(name || '')) {
+        return { name: 'Gmail', icon };
+      }
+    } catch (_) { /* Unknown icons do not justify guessing a platform from the text. */ }
+  }
   return name ? { name, icon } : null;
 }
 
@@ -235,15 +256,20 @@ function pmRenderFilterPanel() {
 
 function pmUpdateFilterPanel() {
   let changed = !document.querySelector('.pm-filter-panel');
+  const categories = new Map();
   document.querySelectorAll('tr.bids-tr-table-new').forEach(tr => {
     const cat = pmGetRowCategory(tr);
-    if (cat && !pmKnownCats.has(cat.name)) {
-      pmKnownCats.set(cat.name, cat);
-      changed = true;
-    }
+    if (cat && !categories.has(cat.name)) categories.set(cat.name, cat);
   });
+  const previousNames = [...pmKnownCats.keys()];
+  if (categories.size !== pmKnownCats.size ||
+      [...categories].some(([name, cat], i) => previousNames[i] !== name || pmKnownCats.get(name)?.icon !== cat.icon)) changed = true;
+  const wasFiltering = pmActiveFilters.size > 0;
+  pmKnownCats.clear();
+  for (const [name, cat] of categories) pmKnownCats.set(name, cat);
+  for (const name of pmActiveFilters) if (!categories.has(name)) { pmActiveFilters.delete(name); changed = true; }
   if (changed) pmRenderFilterPanel();
-  if (pmActiveFilters.size) pmApplyFilter(); // newly loaded rows
+  if (wasFiltering || pmActiveFilters.size) pmApplyFilter(); // new rows and removed selections
   const cookiesBtn = document.querySelector('.pm-filter-cookies-btn');
   const cookiesText = pmCookiesBtnText();
   if (cookiesBtn && cookiesBtn.textContent !== cookiesText) cookiesBtn.textContent = cookiesText;
@@ -720,7 +746,7 @@ function pmStart() {
       pmSyncItemPropertiesLinks();
     }, 150);
   });
-  pmObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['onclick'] });
+  pmObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['onclick', 'src'] });
 }
 
 chrome.storage.local.get(['urlPatterns', 'declineReasons'], (r) => {

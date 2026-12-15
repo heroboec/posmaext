@@ -12,6 +12,14 @@
   Текущий статус брать из select, не из CSS-класса строки.
 - Детали: следующая строка `tr.tr-hidden-bid.tr-hidden-bid-{id}`.
 - Категория: `div[data-section-category]`, внутри span с названием и img с иконкой.
+  По фрагменту панели пользователя от 2026-12-16 первый span иногда отражает
+  подкатегорию, а иконка явно задаёт родителя: `/img/icons/facebook/foradvertising.png`,
+  `/img/icons/facebook/fbboosted.png`, `/img/icons/instagram/pva.png`,
+  `/img/icons/drugie-akkaunty/ai-accounts-136.png`. Для известных папок на origin
+  страницы фильтр объединяет строки под родительской категорией, а исходное имя
+  остаётся подкатегорией в метаданных проверки. Неизвестный путь/сторонний origin
+  не служит основанием для угадывания категории. `GMail` с `/img/icons/gmail.png`
+  отображается как `Gmail` для стандартного сопоставления API.
 - ID/раскрытие: `a[data-bid-id-show-section]`.
 - Редактирование свойств: `a.bid-macro-values-edit-outside-link`.
 - Название позиции: `.bids-item-title`. Кнопка «Cookies — править значения» ищет
