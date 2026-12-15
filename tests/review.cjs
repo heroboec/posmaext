@@ -30,6 +30,50 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('Gmail review shows all six service statuses and unknown state, not misleading social counters or screenshots', async () => {
+  const states = ['active', 'phone_verification_required', 'disabled', 'not_found', 'disabled_or_not_found', 'check_error', null];
+  const labels = ['Активен', 'Требуется подтверждение телефона', 'Отключён', 'Не найден',
+    'Отключён или не найден', 'Ошибка проверки', 'Состояние Gmail неизвестно — см. подробности'];
+  const profiles = states.map((status, i) => {
+    const profile = job(i === 0 ? 'found' : i === 3 ? 'not_found' : 'unavailable');
+    profile.query = { platform: 'gmail', identifier_type: 'email', identifier: `synthetic${i}@gmail.com` };
+    profile.check.gmail = { status };
+    profile.check.screenshot = { url: 'https://images.example.test/should-not-be-used.png' };
+    return profile;
+  });
+  const s = await review(profiles, false, { entry: { platform: 'gmail', category: 'Gmail' } });
+  try {
+    assert.deepEqual([...s.w.document.querySelectorAll('th')].map(n => n.textContent),
+      ['Адрес Gmail', 'Состояние', 'Подробности / ошибка']);
+    const rows = [...s.w.document.querySelectorAll('tbody tr')];
+    assert.deepEqual(rows.map(tr => tr.children[1].textContent), labels);
+    assert.equal(s.w.document.querySelector('td.login a'), null);
+    assert.match(s.w.document.body.textContent, /Для Gmail оплачиваются/);
+  } finally { s.dom.window.close(); }
+});
+test('Gmail manual chooser offers email rather than ID and applies the selected full-address column', async () => {
+  const s = await review([], false, { auto: true, entry: {
+    platform: 'gmail', category: 'Gmail', extractionState: 'error', extractionError: 'Synthetic unresolved email',
+  } });
+  try {
+    const send = s.w.chrome.runtime.sendMessage;
+    s.w.chrome.runtime.sendMessage = msg => msg.action === 'ai-manual-preview' ? Promise.resolve({
+      ok: true, rows: [{ index: 0, value: 'synthetic@gmail.com:SYNTHETIC_PASSWORD' }],
+      digest: 'synthetic-digest', runId: 'synthetic-run', types: ['email'], platform: 'gmail',
+    }) : send(msg);
+    s.w.document.querySelector('.pm-manual-open').click(); await settle();
+    const root = s.w.document.querySelector('.pm-modal-backdrop').shadowRoot;
+    assert.match(root.textContent, /не резервную почту и не пароль/);
+    assert.deepEqual([...root.querySelector('.pm-manual-type').options].map(o => o.textContent),
+      ['Авто: адрес Gmail', 'Полный адрес Gmail']);
+    const column = root.querySelector('.pm-manual-column'); column.value = '0'; column.dispatchEvent(new s.w.Event('change'));
+    assert.equal(root.querySelector('.pm-manual-apply').disabled, false);
+    root.querySelector('.pm-manual-apply').click(); await settle();
+    const msg = s.messages.find(m => m.action === 'ai-manual-apply');
+    assert.equal(msg.type, 'auto'); assert.equal(msg.column, 0);
+    assert.doesNotMatch(JSON.stringify(msg), /synthetic@gmail|SYNTHETIC_PASSWORD/);
+  } finally { s.dom.window.close(); }
+});
 test('open review omits package history and supplier descriptions while preserving title, results and stored data', async () => {
   const s = await review([job('found')], false, {
     packages: [{ id: 'synthetic-old', created: 1000000, count: 10 }],

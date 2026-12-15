@@ -76,12 +76,57 @@ test('settings accept Facebook category mapping without changing other platforms
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(plain((await w.send({ action: 'sc-config-get' }, optionsSender)).mapping), { ...plain(w.context.api.common.defaults), ...mapping });
 });
-test('default mappings: all eight categories are available before settings are saved', async () => {
+test('default mappings: all nine categories are available before settings are saved', async () => {
   const w = worker();
   const expected = { Instagram: 'instagram', Twitter: 'x', X: 'x', 'x.com(Twitter)': 'x',
-    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook' };
+    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail' };
   assert.deepEqual(plain((await w.send({ action: 'sc-config-get' }, optionsSender)).mapping), expected);
   assert.deepEqual(plain((await w.send({ action: 'sc-public' }, contentSender)).mapping), expected);
+});
+test('Gmail: strict full email validation, canonical case, catalog gating and manual columns', () => {
+  const c = worker().context.api.common;
+  for (const address of ['User.Name+tag@GMAIL.COM', 'example@gmail.com']) {
+    assert.equal(c.valid('gmail', 'email', address), true);
+    assert.deepEqual(plain(c.resolve('gmail', 'auto', address, ['email'])),
+      { type: 'email', identifier: address.toLowerCase() });
+  }
+  for (const address of ['example', 'example@example.test', 'example@googlemail.com', 'https://gmail.com/example',
+    'mailto:example@gmail.com', 'example@gmail.com:SECRET', '.example@gmail.com', 'example.@gmail.com',
+    'ex..ample@gmail.com', 'a'.repeat(65) + '@gmail.com', 'example@gmail.com.evil.test']) {
+    assert.equal(c.resolve('gmail', 'email', address, ['email']), null, address);
+  }
+  assert.equal(c.resolve('gmail', 'username', 'example@gmail.com', ['email']), null);
+  assert.equal(c.resolve('gmail', 'email', 'example@gmail.com', []), null);
+  assert.equal(c.resolve('instagram', 'email', 'example@gmail.com', ['email']), null);
+  assert.deepEqual(plain(c.types([{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email', 'username'] }], 'gmail')), ['email']);
+  assert.deepEqual(plain(c.manualColumn(['USER@gmail.com|SYNTHETIC_PASSWORD', 'other@example.test|SYNTHETIC_PASSWORD'],
+    [0, 1], '|', 0, 'gmail', 'auto', ['email'])), [
+    { index: 0, identifier: 'user@gmail.com', type: 'email' }, { index: 1, identifier: null, type: null },
+  ]);
+});
+test('Gmail: temporary POST failure retries the same email and idempotency key through the common limiter', async () => {
+  const w = worker(); await w.setup();
+  await w.context.api.db.set('catalog', [{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] }]);
+  const id = await w.create([{ ...example(), platform: 'gmail', category: 'Gmail', type: 'email',
+    identifiers: ['example@gmail.com'] }]);
+  const requests = [];
+  w.context.fetch = async (url, options) => {
+    requests.push({ at: w.context.Date.now(), options });
+    if (requests.length === 1) return { ok: false, status: 429, headers: new Headers({ 'Retry-After': '2' }) };
+    return { ok: true, status: 202, headers: new Headers(), json: async () => ({
+      id: 'synthetic-gmail-retry', status: 'unavailable', gmail: { status: 'disabled' },
+      query: JSON.parse(options.body), screenshot: null, result: null,
+    }) };
+  };
+  const result = await w.send({ action: 'sc-submit', id, bidId: '42', job: 0, client: 'client' });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1].at - requests[0].at >= 2000);
+  assert.equal(requests[0].options.body, requests[1].options.body);
+  assert.equal(requests[0].options.headers['Idempotency-Key'], requests[1].options.headers['Idempotency-Key']);
+  const job = (await w.send({ action: 'sc-get', id })).package.entries[0].jobs[0];
+  assert.equal(job.check.gmail.status, 'disabled');
+  assert.equal(w.context.api.common.autoAction(job), null, 'Disabled is terminal, not a reason to run another paid check');
 });
 test('default mappings: missing categories appear in saved settings without overwriting custom mappings or API binding', async () => {
   const w = worker(); await w.setup();

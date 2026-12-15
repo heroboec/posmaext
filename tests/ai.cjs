@@ -63,6 +63,91 @@ test('AI: credentials protected, custom endpoint binding and HTTPS validation', 
   assert.equal((await w.send({ action: 'ai-config-get' }, options)).hasKey, false);
   assert.equal((await w.configure({ url: 'http://remote.example.test/' })).ok, false);
 });
+test('Gmail: extract only full standalone emails, deduplicate, submit and retrieve status without another POST', async () => {
+  const w = setup(); await w.configure();
+  await w.ctx.db.set('catalog', [{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] }]);
+  const run = await w.send({ action: 'sc-auto-create', packageId: webcrypto.randomUUID(),
+    entries: [{ bidId: '42', status: '2', category: 'Gmail', platform: 'gmail', title: 'Synthetic Gmail', properties: [] }] });
+  assert.equal(run.ok, true, run.error); w.connect(run.id);
+  w.ctx.fetch = async (url, init) => {
+    w.requests.push({ url, init });
+    if (url.includes('/chat/completions')) return { ok: true, status: 200, headers: new Headers(), json: async () => ({
+      choices: [{ message: { content: JSON.stringify({ accounts: [
+        { index: 0, type: 'email', identifier: 'ACCOUNT@gmail.com' },
+        { index: 1, type: 'email', identifier: 'account@gmail.com' },
+        { index: 2, type: 'email', identifier: null },
+      ] }) } }],
+    }) };
+    return { ok: true, status: 202, headers: new Headers(), json: async () => ({
+      id: 'synthetic-gmail', status: init.method === 'POST' ? 'pending' : 'unavailable',
+      gmail: { status: init.method === 'POST' ? null : 'phone_verification_required' },
+      query: { platform: 'gmail', identifier_type: 'email', identifier: 'account@gmail.com' }, result: null, screenshot: null,
+    }) };
+  };
+  const extracted = await w.extract(run, '42', ['ACCOUNT@gmail.com:SYNTHETIC_PASSWORD',
+    'account@gmail.com:SYNTHETIC_OTHER_PASSWORD', 'other@example.test:SYNTHETIC_SECRET']);
+  assert.equal(extracted.ok, true, extracted.error);
+  let pack = await w.ctx.db.get('package:' + run.id);
+  assert.equal(pack.entries[0].jobs.length, 1);
+  const key = pack.entries[0].jobs[0].key;
+  assert.deepEqual(JSON.parse(JSON.stringify(pack.entries[0].jobs[0].query)),
+    { platform: 'gmail', identifier_type: 'email', identifier: 'account@gmail.com' });
+  assert.doesNotMatch(JSON.stringify(pack), /SYNTHETIC_PASSWORD|SYNTHETIC_SECRET/);
+  const aiBody = JSON.parse(w.requests[0].init.body);
+  assert.match(aiBody.messages[0].content, /ONLY to platform gmail/);
+  assert.equal(JSON.parse(aiBody.messages[1].content).allowedTypes[0], 'email');
+  const sender = { url: 'chrome-extension://test/review.html' };
+  assert.equal((await w.send({ action: 'sc-submit', id: run.id, bidId: '42', job: 0, client: 'client' }, sender)).ok, true);
+  assert.equal((await w.send({ action: 'sc-refresh', id: run.id, bidId: '42', job: 0, client: 'client' }, sender)).ok, true);
+  assert.equal((await w.send({ action: 'sc-submit', id: run.id, bidId: '42', job: 0, client: 'client' }, sender)).ok, true);
+  pack = await w.ctx.db.get('package:' + run.id);
+  assert.equal(pack.entries[0].jobs[0].check.gmail.status, 'phone_verification_required');
+  assert.equal(pack.entries[0].jobs[0].key, key);
+  const api = w.requests.filter(r => r.url.includes('/api/v1/'));
+  assert.deepEqual(api.map(r => r.init.method), ['POST', 'GET']);
+  assert.equal(api[0].init.headers['Idempotency-Key'], key);
+  assert.equal(api[0].init.body, JSON.stringify({ platform: 'gmail', identifier_type: 'email', identifier: 'account@gmail.com' }));
+});
+test('Gmail: AI cannot invent or extract an email from a URL, cookie, JSON or another row', () => {
+  const w = setup();
+  const parse = (rows, accounts) => {
+    w.ctx.testInput = { choices: [{ message: { content: JSON.stringify({ accounts }) } }] };
+    w.ctx.testRows = rows;
+    return vm.runInContext('aiParse(testInput, testRows, "gmail", ["email"])', w.ctx);
+  };
+  for (const row of ['https://example.test/account@gmail.com', '{"email":"account@gmail.com"}',
+    'cookie=account@gmail.com', 'prefixaccount@gmail.com', 'SYNTHETIC_SECRET']) {
+    assert.throws(() => parse([row], [{ index: 0, type: 'email', identifier: 'account@gmail.com' }]));
+  }
+  assert.throws(() => parse(['other@gmail.com', 'account@gmail.com'], [
+    { index: 0, type: 'email', identifier: 'account@gmail.com' }, { index: 1, type: 'email', identifier: null },
+  ]));
+  assert.throws(() => parse(['account@gmail.com'], [{ index: 0, type: 'username', identifier: 'account' }]));
+});
+test('Gmail: unavailable catalog blocks preparation; manual recovery deduplicates emails without network or secrets', async () => {
+  const w = setup(); await w.configure();
+  const message = { action: 'sc-auto-create', packageId: webcrypto.randomUUID(),
+    entries: [{ bidId: '42', status: '2', category: 'Gmail', platform: 'gmail', properties: [] }] };
+  assert.equal((await w.send(message)).ok, false);
+  await w.ctx.db.set('catalog', [{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] }]);
+  const run = await w.send(message); assert.equal(run.ok, true, run.error);
+  const rows = ['USER@gmail.com:SYNTHETIC_PASSWORD', 'user@gmail.com:SYNTHETIC_OTHER',
+    'other@example.test:SYNTHETIC_PASSWORD'];
+  w.ctx.fetch = async () => ({ ok: false, status: 401, headers: new Headers() });
+  await w.extract(run, '42', rows);
+  const sender = { url: 'chrome-extension://test/review.html' };
+  w.ctx.chrome.tabs.sendMessage = async () => ({ ok: true, rows });
+  const preview = await w.send({ action: 'ai-manual-preview', id: run.id, bidId: '42' }, sender);
+  assert.equal(preview.types[0], 'email');
+  w.ctx.fetch = () => { throw new Error('Manual selection must not call any API'); };
+  const result = await w.send({ action: 'ai-manual-apply', id: run.id, bidId: '42', digest: preview.digest,
+    runId: preview.runId, delimiter: ':', column: 0, type: 'email' }, sender);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.added, 1); assert.equal(result.remaining, 1);
+  const pack = await w.ctx.db.get('package:' + run.id);
+  assert.equal(pack.entries[0].jobs[0].query.identifier, 'user@gmail.com');
+  assert.doesNotMatch(JSON.stringify(pack), /SYNTHETIC_PASSWORD|SYNTHETIC_OTHER|other@example/);
+});
 test('diagnostics: failed AI HTTP body and evaluated row are available only to the review page', async () => {
   const w = setup(); await w.configure(); const run = await w.create();
   w.ctx.fetch = async () => ({ ok: false, status: 400, headers: new Headers(),

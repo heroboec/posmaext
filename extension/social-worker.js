@@ -186,7 +186,7 @@ async function scApi(path, { method = 'GET', query, key, owner, binding, preflig
 }
 function scCleanEntry(entry) {
   if (!/^\d+$/.test(entry.bidId) || !Object.values(PM_SOCIAL.defaults).includes(entry.platform)) throw new Error('Некорректная заявка');
-  if (!['username', 'id'].includes(entry.type) || !Array.isArray(entry.identifiers) || entry.identifiers.length < 1 || entry.identifiers.length > 2 ||
+  if (!['username', 'id', 'email'].includes(entry.type) || !Array.isArray(entry.identifiers) || entry.identifiers.length < 1 || entry.identifiers.length > 2 ||
       new Set(entry.identifiers).size !== entry.identifiers.length || entry.identifiers.some(v => !PM_SOCIAL.valid(entry.platform, entry.type, v))) throw new Error('Некорректная выборка');
   if (!Number.isInteger(Number(entry.column)) || Number(entry.column) < 0 || Number(entry.column) > 1000 ||
       !Number.isInteger(Number(entry.pageRows)) || Number(entry.pageRows) < entry.identifiers.length) throw new Error('Некорректный столбец или размер страницы');

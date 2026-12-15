@@ -8,6 +8,7 @@ const scNode = (tag, text, parent) => { const node = document.createElement(tag)
 const scNotice = text => { document.getElementById('notice').textContent = text; };
 const scValue = value => value === null || value === undefined ? 'Нет данных' : String(value);
 function scScreenshotURL(check) {
+  if (check?.query?.platform === 'gmail') return null;
   if (!['not_found', 'unavailable'].includes(check?.status) || typeof check.screenshot?.url !== 'string') return null;
   try {
     const url = new URL(check.screenshot.url);
@@ -21,7 +22,12 @@ function scRequestStatus(job) {
   if (job.requestState === 'sending') return `${read ? 'Получение результата' : 'Ожидание ответа на отправку'} · попытка ${Math.max(1, job.attemptCount || 0)}/${attempts}`;
   if (job.requestState === 'failed') return job.retryable ? `${read ? 'Результат не получен' : 'Отправка не подтверждена'} — попытки исчерпаны` : 'Запрос остановлен — требуется исправить причину';
   if (job.requestState === 'paused') return 'Запрос приостановлен — требуется действие';
-  if (job.check) return PM_SOCIAL.statuses[job.check.status] || job.check.status;
+  if (job.check) {
+    if (job.query.platform === 'gmail' && !['pending', 'running'].includes(job.check.status)) {
+      return PM_SOCIAL.gmailStatuses[job.check.gmail?.status] || 'Состояние Gmail неизвестно — см. подробности';
+    }
+    return PM_SOCIAL.statuses[job.check.status] || job.check.status;
+  }
   if (job.attempted) return PM_SOCIAL.autoAction(job) ? 'Восстановление подтверждения с тем же ключом' : 'Отправка остановлена — см. причину';
   return 'Ожидает отправки';
 }
@@ -86,7 +92,7 @@ function scReviewRender() {
     if (entry.extractionState === 'pending') scNode('p', 'ИИ определяет логины: первая попытка и до 3 повторов. Уже найденные логины проверяются независимо. Если подготовка прервана, нажмите «Повторить извлечение».', article);
     if (entry.extractionError) scNode('p', entry.extractionError, article).className = 'error';
     if (entry.sourceStatus !== undefined && entry.sourceStatus !== entry.status) scNode('p', entry.sourceStatus === null ? 'Строка отсутствует в исходном списке' : `Конфликт: в админке статус ${scBidStatuses[entry.sourceStatus] || entry.sourceStatus}. Решение заблокировано`, article).className = 'error';
-    const fields = Object.entries(PM_SOCIAL.fields).filter(([field]) =>
+    const fields = entry.platform === 'gmail' ? [] : Object.entries(PM_SOCIAL.fields).filter(([field]) =>
       !['avatar_url', 'profile_url', 'display_name', 'username', 'bio'].includes(field));
     if (entry.platform === 'reddit' || entry.jobs.some(job => job.query.platform === 'reddit')) {
       fields.push(['post_karma', 'Карма постов'], ['comment_karma', 'Карма комментариев']);
@@ -94,12 +100,12 @@ function scReviewRender() {
     const scroll = scNode('div', undefined, article); scroll.className = 'scroll';
     const table = scNode('table', undefined, scroll); table.className = 'accounts-table';
     const head = scNode('tr', undefined, scNode('thead', undefined, table));
-    ['Логин / ID', 'Состояние', ...fields.map(([, label]) => label), 'Подробности / ошибка'].forEach(label => scNode('th', label, head));
+    [entry.platform === 'gmail' ? 'Адрес Gmail' : 'Логин / ID', 'Состояние', ...fields.map(([, label]) => label), 'Подробности / ошибка'].forEach(label => scNode('th', label, head));
     const body = scNode('tbody', undefined, table);
     for (const job of entry.jobs) {
       const tr = scNode('tr', undefined, body);
       const login = scNode('td', undefined, tr); login.className = 'login';
-      const screenshot = scScreenshotURL(job.check);
+      const screenshot = job.query.platform === 'gmail' ? null : scScreenshotURL(job.check);
       if (screenshot) {
         const link = scNode('a', job.query.identifier, login);
         link.href = screenshot; link.target = '_blank'; link.rel = 'noopener noreferrer';
@@ -110,6 +116,9 @@ function scReviewRender() {
       scNode('td', scRequestStatus(job), tr);
       for (const [field] of fields) scNode('td', scValue(job.check?.result?.data?.[field]), tr);
       const detail = [
+        job.query.platform === 'gmail' ? `Статус запроса: ${PM_SOCIAL.statuses[job.check?.status] || 'Ожидает отправки'}` : '',
+        job.query.platform === 'gmail' && job.check?.gmail?.status && !PM_SOCIAL.gmailStatuses[job.check.gmail.status]
+          ? 'Сервис вернул неизвестный статус Gmail' : '',
         job.check?.id ? `Проверка: ${job.check.id}` : '',
         job.check?.reason ? scReasons[job.check.reason] || 'Источник не предоставил результат' : '',
         job.check?.result?.source_observed_at ? `Данные источника: ${job.check.result.source_observed_at}` : '',
@@ -140,7 +149,7 @@ function scReviewRender() {
     const conflict = entry.sourceStatus !== undefined && entry.sourceStatus !== entry.status;
     if (scReviewPack.auto && entry.extractionState !== 'pending' &&
         (entry.extractionError || entry.extractionIssues?.length || !entry.jobs.length)) {
-      const manual = scNode('button', 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
+      const manual = scNode('button', entry.platform === 'gmail' ? 'Выбрать столбец с адресом Gmail' : 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
       manual.disabled = scReviewBusy || conflict || !scReviewSameStore || entry.status === '4';
       manual.onclick = () => scReviewManual(entry);
     }

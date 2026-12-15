@@ -18,7 +18,9 @@ async function scReviewManual(entry) {
   dialog.setAttribute('aria-labelledby', 'manual-title');
   overlay.append(dialog); root.append(style, overlay); document.body.append(host);
   scNode('h2', `Выбор столбца · заявка #${entry.bidId}`, dialog).id = 'manual-title';
-  scNode('p', 'Здесь показаны данные аккаунтов, включая возможные пароли и cookies. Не публикуйте их. Выбирайте публичный логин, ID или профильную ссылку, не почту или пароль.', dialog).className = 'warning';
+  scNode('p', 'Здесь показаны данные аккаунтов, включая возможные пароли и cookies. Не публикуйте их. ' +
+    (entry.platform === 'gmail' ? 'Выбирайте только полный адрес аккаунта @gmail.com, не резервную почту и не пароль.' :
+      'Выбирайте публичный логин, ID или профильную ссылку, не почту или пароль.'), dialog).className = 'warning';
   scNode('p', 'Выбор применяется ко всем ещё нераспознанным строкам этой поставки. Уже найденные логины и проверки не изменяются. ИИ не вызывается; новые логины будут проверены Social Check автоматически, если очередь не приостановлена (проверки могут быть платными).', dialog);
   const status = scNode('p', 'Читаю полные строки из исходной вкладки…', dialog); status.setAttribute('role', 'status');
   const tools = scNode('div', undefined, dialog); tools.className = 'tools';
@@ -107,9 +109,10 @@ async function scReviewManual(entry) {
     const result = await scReviewMessage({ action: 'ai-manual-preview', bidId: entry.bidId });
     if (!host.isConnected) return;
     data = result;
-    scNode('option', 'Авто: логин, ID или ссылка', type).value = 'auto';
-    for (const value of data.types) scNode('option', value === 'username' ? 'Логин / ссылка' : 'ID / ссылка', type).value = value;
-    status.textContent = 'Профильные HTTPS-ссылки преобразуются в логин или ID без открытия сайта. Двоеточие в https:// не делит столбец; остальные разделители внутри данных учитываются — проверьте предпросмотр.';
+    scNode('option', data.platform === 'gmail' ? 'Авто: адрес Gmail' : 'Авто: логин, ID или ссылка', type).value = 'auto';
+    for (const value of data.types) scNode('option', value === 'email' ? 'Полный адрес Gmail' : value === 'username' ? 'Логин / ссылка' : 'ID / ссылка', type).value = value;
+    status.textContent = data.platform === 'gmail' ? 'Принимаются только полные адреса @gmail.com. Ссылки и логины без домена не подходят; проверьте столбец, особенно если есть резервная почта.' :
+      'Профильные HTTPS-ссылки преобразуются в логин или ID без открытия сайта. Двоеточие в https:// не делит столбец; остальные разделители внутри данных учитываются — проверьте предпросмотр.';
     render(true);
   } catch (e) { if (host.isConnected) { status.textContent = e.message; status.className = 'error'; } }
 }

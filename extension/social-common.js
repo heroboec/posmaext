@@ -6,9 +6,9 @@ const PM_SOCIAL = (() => {
   const retryLimit = 10, aiRetryLimit = 3, retryDelay = 2000, apiInterval = 350;
   const apiMinuteLimit = 300, apiMinuteWindow = 60000, pollInterval = 10000;
   const defaults = { Instagram: 'instagram', Twitter: 'x', X: 'x', 'x.com(Twitter)': 'x',
-    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook' };
+    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail' };
   const supported = { instagram: ['username'], facebook: ['username', 'id'], x: ['username'],
-    tiktok: ['username', 'id'], youtube: ['username', 'id'], reddit: ['username'] };
+    tiktok: ['username', 'id'], youtube: ['username', 'id'], reddit: ['username'], gmail: ['email'] };
   const hosts = { instagram: ['instagram.com', 'www.instagram.com'], facebook: ['facebook.com', 'www.facebook.com'],
     x: ['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'], tiktok: ['tiktok.com', 'www.tiktok.com'],
     youtube: ['youtube.com', 'www.youtube.com'], reddit: ['reddit.com', 'www.reddit.com'] };
@@ -23,10 +23,19 @@ const PM_SOCIAL = (() => {
     friends: 'Друзья', followers: 'Подписчики', following: 'Подписки' };
   const statuses = { pending: 'Ожидание', running: 'В обработке', found: 'Найден', not_found: 'Не найден',
     unavailable: 'Недоступно (не означает отсутствие)', failed: 'Ошибка' };
-  const normalize = (type, value) => type === 'username' ? value.trim().replace(/^@/, '').toLowerCase() : value.trim();
+  const gmailStatuses = { active: 'Активен', phone_verification_required: 'Требуется подтверждение телефона',
+    disabled: 'Отключён', not_found: 'Не найден', disabled_or_not_found: 'Отключён или не найден', check_error: 'Ошибка проверки' };
+  const normalize = (type, value) => type === 'username' ? value.trim().replace(/^@/, '').toLowerCase() :
+    type === 'email' ? value.trim().toLowerCase() : value.trim();
   function valid(platform, type, value) {
     if (typeof value !== 'string') return false;
     value = normalize(type, value);
+    if (platform === 'gmail') {
+      if (type !== 'email' || !/^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+@gmail\.com$/.test(value)) return false;
+      const local = value.split('@')[0];
+      return local.length <= 64 && !local.startsWith('.') && !local.endsWith('.') && !local.includes('..');
+    }
+    if (type === 'email') return false;
     if (type === 'id') return ['facebook', 'tiktok'].includes(platform) ? /^\d{1,100}$/.test(value) : platform === 'youtube' && /^UC[\w-]{22}$/.test(value);
     if (type !== 'username') return false;
     const patterns = { instagram: /^[a-zA-Z0-9._]{1,30}$/, x: /^[a-zA-Z0-9_]{1,15}$/,
@@ -63,8 +72,12 @@ const PM_SOCIAL = (() => {
     return valid(platform, type, identifier) ? { type, identifier: normalize(type, identifier) } : null;
   }
   function resolve(platform, type, value, allowed = supported[platform] || []) {
-    if (typeof value !== 'string' || !['auto', 'url', 'username', 'id'].includes(type)) return null;
+    if (typeof value !== 'string' || !['auto', 'url', 'username', 'id', 'email'].includes(type)) return null;
     value = value.trim();
+    if (platform === 'gmail') {
+      return ['auto', 'email'].includes(type) && allowed.includes('email') && valid(platform, 'email', value)
+        ? { type: 'email', identifier: normalize('email', value) } : null;
+    }
     const url = /^https?:\/\//i.test(value);
     let result;
     if (url) {
@@ -139,6 +152,6 @@ const PM_SOCIAL = (() => {
     return action;
   }
   return { defaults, fields, statuses, normalize, valid, rows, sample, types, serverSuccess, manualColumn,
-    profileURL, resolve, splitColumns, autoAction, resumeAttempts,
+    profileURL, resolve, splitColumns, autoAction, resumeAttempts, gmailStatuses,
     retryLimit, aiRetryLimit, retryDelay, apiInterval, apiMinuteLimit, apiMinuteWindow, pollInterval };
 })();
