@@ -18,7 +18,7 @@ async function setup(html) {
     runtime: { id: 'synthetic', onMessage: { addListener() {} }, sendMessage: async () => ({ ok: true,
       mapping: { Facebook: 'facebook', Instagram: 'instagram', Gmail: 'gmail' },
       catalog: ['facebook', 'instagram', 'gmail'].map(platform => ({
-        platform, object_type: 'profile', operation: 'fetch', identifier_types: [platform === 'gmail' ? 'email' : 'username'],
+        platform, identifier_types: [platform === 'gmail' ? 'email' : 'username'],
       })),
     }) },
   };
@@ -87,6 +87,7 @@ test('site GMail spelling resolves to the Gmail default mapping without changing
     assert.deepEqual(categories(dom.window), ['Все', 'Gmail', 'Другие почты']);
     categoryButton(dom.window, 'Gmail').click();
     assert.equal(dom.window.categoryTest.availability().platform, 'gmail');
+    assert.equal(dom.window.document.querySelector('.pm-filter-social-btn').disabled, false);
   } finally { dom.window.close(); }
 });
 

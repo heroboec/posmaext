@@ -8,7 +8,7 @@ const { IDBFactory } = require('fake-indexeddb');
 const { JSDOM } = require('jsdom');
 const source = name => fs.readFileSync(path.join(__dirname, '../extension/', name), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
-const catalog = [{ platform: 'instagram', object_type: 'profile', operation: 'fetch', identifier_types: ['username'] }];
+const catalog = [{ platform: 'instagram', identifier_types: ['username'] }];
 const example = () => ({ bidId: '42', status: '2', category: 'Instagram', subcategory: 'Synthetic', platform: 'instagram',
   column: 0, type: 'username', pageRows: 3, properties: [{ label: 'Подписчики', value: '10' }], identifiers: ['test_profile_a', 'test_profile_b'] });
 const extensionUrl = 'chrome-extension://synthetic/';
@@ -103,6 +103,24 @@ test('Gmail: strict full email validation, canonical case, catalog gating and ma
     [0, 1], '|', 0, 'gmail', 'auto', ['email'])), [
     { index: 0, identifier: 'user@gmail.com', type: 'email' }, { index: 1, identifier: null, type: null },
   ]);
+});
+test('public platform catalog: compact API shape enables Gmail and socials; disabled/malformed entries are not invented', () => {
+  const c = worker().context.api.common;
+  assert.deepEqual(plain(c.types([{ platform: 'gmail', identifier_types: ['email'] }], 'gmail')), ['email']);
+  assert.deepEqual(plain(c.types([{ platform: 'facebook', identifier_types: ['username', 'id'] }], 'facebook')), ['username', 'id']);
+  for (const entry of [null, {}, { platform: 'gmail' }, { platform: 'gmail', identifier_types: 'email' },
+    { platform: 'gmail', identifier_types: ['username'] },
+    { platform: 'gmail', identifier_types: ['email'], operation: 'delete' },
+    { platform: 'gmail', identifier_types: ['email'], object_type: 'post', operation: 'fetch' }]) {
+    assert.deepEqual(plain(c.types([entry], 'gmail')), []);
+  }
+  assert.deepEqual(plain(c.types([{ platform: 'instagram', identifier_types: ['username'] }], 'gmail')), []);
+  assert.deepEqual(plain(c.types([], 'gmail')), []);
+  assert.deepEqual(plain(c.types({}, 'gmail')), []);
+  assert.deepEqual(plain(c.types([
+    { platform: 'gmail', identifier_types: ['email'] },
+    { platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] },
+  ], 'gmail')), ['email']);
 });
 test('Gmail: temporary POST failure retries the same email and idempotency key through the common limiter', async () => {
   const w = worker(); await w.setup();

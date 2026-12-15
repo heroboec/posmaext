@@ -6,7 +6,7 @@ const { webcrypto } = require('node:crypto');
 const { IDBFactory } = require('fake-indexeddb');
 const options = { url: 'chrome-extension://test/options.html' };
 const source = { url: 'https://example.test/bids', frameId: 0, tab: { id: 7, index: 0 } };
-const catalog = [{ platform: 'instagram', object_type: 'profile', operation: 'fetch', identifier_types: ['username'] }];
+const catalog = [{ platform: 'instagram', identifier_types: ['username'] }];
 const settle = async () => { for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r)); };
 function setup() {
   const listeners = [], requests = [], waits = [];
@@ -65,7 +65,7 @@ test('AI: credentials protected, custom endpoint binding and HTTPS validation', 
 });
 test('Gmail: extract only full standalone emails, deduplicate, submit and retrieve status without another POST', async () => {
   const w = setup(); await w.configure();
-  await w.ctx.db.set('catalog', [{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] }]);
+  await w.ctx.db.set('catalog', [{ platform: 'gmail', identifier_types: ['email'] }]);
   const run = await w.send({ action: 'sc-auto-create', packageId: webcrypto.randomUUID(),
     entries: [{ bidId: '42', status: '2', category: 'Gmail', platform: 'gmail', title: 'Synthetic Gmail', properties: [] }] });
   assert.equal(run.ok, true, run.error); w.connect(run.id);

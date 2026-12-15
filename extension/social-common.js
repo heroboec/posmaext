@@ -114,8 +114,13 @@ const PM_SOCIAL = (() => {
     return values.slice(0, 2);
   }
   function types(catalog, platform) {
-    return [...new Set((catalog || []).filter(p => p.platform === platform && p.object_type === 'profile' && p.operation === 'fetch')
-      .flatMap(p => p.identifier_types || []).filter(t => supported[platform]?.includes(t)))];
+    // Public /platforms exposes only platform + identifier_types. Also accept
+    // the older expanded shape, but never treat an explicit other operation as fetch.
+    return [...new Set((Array.isArray(catalog) ? catalog : []).filter(p => p?.platform === platform &&
+      Array.isArray(p.identifier_types) &&
+      ((!Object.hasOwn(p, 'object_type') && !Object.hasOwn(p, 'operation')) ||
+        (p.object_type === 'profile' && p.operation === 'fetch')))
+      .flatMap(p => p.identifier_types).filter(t => supported[platform]?.includes(t)))];
   }
   function serverSuccess(json) {
     return !!json && !json.error && json.status !== 'error' &&
