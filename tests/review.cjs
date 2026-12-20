@@ -30,6 +30,47 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('supplier snapshot is rendered per card with full copyable email, zero statistics and no invented missing values', async () => {
+  const supplier = { email: 'supplier@example.test', totalBids: 0, rejectedBids: 0, rejectedPercent: 0, totalPaid: '0,00 USD' };
+  const s = await review([job('found')], false, { entry: { supplier } });
+  try {
+    const block = s.w.document.querySelector('.supplier-info');
+    assert.equal(block.querySelector('.supplier-email').value, supplier.email);
+    assert.deepEqual([...block.querySelectorAll('dd')].map(n => n.textContent), ['0', '0', '0%', '0,00 USD']);
+    const copied = [];
+    Object.defineProperty(s.w.navigator, 'clipboard', { configurable: true, value: { writeText: async value => copied.push(value) } });
+    const before = s.messages.length;
+    block.querySelector('.supplier-email-copy').click(); await settle();
+    assert.deepEqual(copied, [supplier.email]);
+    assert.match(block.textContent, /Скопировано/);
+    assert.equal(s.messages.length, before, 'Copying is local, with no worker or API request');
+    s.pack.entries[0].supplier = null;
+    Object.defineProperty(s.w.document, 'hidden', { value: false, configurable: true });
+    await s.intervals[0](); await settle();
+    const missing = s.w.document.querySelector('.supplier-info');
+    assert.equal(missing.querySelector('.supplier-email-copy'), null);
+    assert.match(missing.textContent, /Не найдена/);
+    assert.ok([...missing.querySelectorAll('dd')].every(node => node.textContent === 'Нет данных'));
+  } finally { s.dom.window.close(); }
+});
+test('clipboard failure selects the supplier email for manual copy without stopping background polling or losing selection', async () => {
+  const s = await review([job('found')], false, { auto: true, entry: { supplier: { email: 'supplier@example.test' } } });
+  try {
+    Object.defineProperty(s.w.navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Synthetic denied'); } } });
+    const email = s.w.document.querySelector('.supplier-email');
+    s.w.document.querySelector('.supplier-email-copy').click(); await settle();
+    assert.equal(s.w.document.activeElement, email);
+    assert.equal(email.selectionStart, 0); assert.equal(email.selectionEnd, email.value.length);
+    assert.match(s.w.document.querySelector('.supplier-info').textContent, /Ctrl\+C/);
+    s.pack.entries[0].jobs.push(job('pending'));
+    await s.intervals[0](); await settle();
+    assert.equal(s.w.document.querySelector('.supplier-email'), email);
+    assert.ok(s.messages.some(m => m.action === 'sc-poll'), 'Selection must not pause automatic reads');
+    for (const profile of s.pack.entries[0].jobs) profile.check.status = 'found';
+    email.blur(); await s.intervals[0](); await settle();
+    assert.notEqual(s.w.document.querySelector('.supplier-email'), email);
+  } finally { s.dom.window.close(); }
+});
 test('Gmail review shows all six service statuses and unknown state, not misleading social counters or screenshots', async () => {
   const states = ['active', 'phone_verification_required', 'disabled', 'not_found', 'disabled_or_not_found', 'check_error', null];
   const labels = ['Активен', 'Требуется подтверждение телефона', 'Отключён', 'Не найден',

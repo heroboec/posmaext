@@ -194,6 +194,7 @@ function scCleanEntry(entry) {
       !Number.isInteger(Number(entry.pageRows)) || Number(entry.pageRows) < entry.identifiers.length) throw new Error('Некорректный столбец или размер страницы');
   const text = v => String(v ?? '').slice(0, 2000);
   return { bidId: entry.bidId, status: text(entry.status), category: text(entry.category), subcategory: text(entry.subcategory), platform: entry.platform,
+    supplier: PM_SOCIAL.cleanSupplier(entry.supplier),
     column: Number(entry.column), type: entry.type, pageRows: Number(entry.pageRows),
     properties: (entry.properties || []).slice(0, 100).map(p => ({ label: text(p.label), value: text(p.value) })),
     jobs: entry.identifiers.map(identifier => ({ query: { platform: entry.platform, identifier_type: entry.type, identifier }, key: crypto.randomUUID() })) };
@@ -367,6 +368,7 @@ async function scHandle(msg, sender) {
     for (const entry of pack.entries) {
       const current = result.entries.find(e => e.bidId === entry.bidId);
       entry.sourceStatus = current?.status ?? null;
+      if (current && Object.hasOwn(current, 'supplier')) entry.supplier = PM_SOCIAL.cleanSupplier(current.supplier);
     }
     await scSave(pack); return {};
   }

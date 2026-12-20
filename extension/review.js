@@ -74,7 +74,44 @@ async function scReviewLoad() {
   const result = await scReviewMessage({ action: 'sc-get' });
   scReviewPack = result.package; scReviewApiQueue = result.apiQueue; scReviewSameStore = result.sameStore; scReviewRender();
 }
+function scReviewSupplier(entry, article) {
+  const supplier = PM_SOCIAL.cleanSupplier(entry.supplier) || {};
+  const block = scNode('section', undefined, article); block.className = 'supplier-info';
+  scNode('h3', 'Поставщик', block);
+  const emailRow = scNode('div', undefined, block); emailRow.className = 'supplier-email-row';
+  scNode('span', 'Почта: ', emailRow);
+  if (supplier.email) {
+    const email = scNode('input', undefined, emailRow); email.type = 'text'; email.readOnly = true;
+    email.value = supplier.email; email.className = 'supplier-email'; email.setAttribute('aria-label', 'Почта поставщика');
+    const copy = scNode('button', 'Скопировать', emailRow); copy.className = 'supplier-email-copy';
+    const feedback = scNode('span', '', emailRow); feedback.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      copy.disabled = true;
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+        await navigator.clipboard.writeText(supplier.email);
+        if (feedback.isConnected) feedback.textContent = 'Скопировано';
+        else scNotice('Почта поставщика скопирована');
+      } catch (_) {
+        if (email.isConnected) { email.focus(); email.select(); feedback.textContent = 'Адрес выделен — нажмите Ctrl+C или ⌘C'; }
+        else scNotice('Не удалось скопировать. Выделите почту поставщика и скопируйте вручную.');
+      } finally { copy.disabled = false; }
+    };
+  } else scNode('span', 'Не найдена в исходной странице', emailRow);
+  scNode('p', 'Статистика поставщика — снимок исходной страницы', block).className = 'hint';
+  const stats = scNode('dl', undefined, block); stats.className = 'supplier-stats';
+  for (const [label, value] of [
+    ['Всего заявок', supplier.totalBids], ['Отклонено', supplier.rejectedBids],
+    ['Доля отклонений', supplier.rejectedPercent == null ? null : `${supplier.rejectedPercent}%`],
+    ['Всего выплачено', supplier.totalPaid],
+  ]) {
+    const field = scNode('div', undefined, stats);
+    scNode('dt', label, field); scNode('dd', scValue(value), field);
+  }
+}
 function scReviewRender() {
+  // Keep the selected email stable for manual copy, without pausing any polling.
+  if (document.activeElement?.classList.contains('supplier-email')) return;
   document.getElementById('controls').hidden = false;
   document.getElementById('summary').textContent = `Пакет ${scReviewPack.id} · заявок: ${scReviewPack.entries.length} · вкладка админки: ${scReviewPack.tabId}` +
     (scReviewSameStore ? '' : ' · URL/ключ магазина изменились — запросы API заблокированы');
@@ -93,6 +130,7 @@ function scReviewRender() {
     scNode('h2', `Заявка #${entry.bidId} — ${scBidStatuses[entry.status] || entry.status}`, article);
     scNode('p', `${entry.category} / ${entry.subcategory || 'Подкатегория не указана'}`, article);
     if (entry.title) scNode('h3', entry.title, article);
+    scReviewSupplier(entry, article);
     scNode('p', `${entry.jobs.length} аккаунтов · ${entry.pageRows ?? '—'} полных строк в разметке`, article);
     if (entry.extractionState === 'pending') scNode('p', 'ИИ определяет логины: первая попытка и до 3 повторов. Уже найденные логины проверяются независимо. Если подготовка прервана, нажмите «Повторить извлечение».', article);
     if (entry.extractionError) scNode('p', entry.extractionError, article).className = 'error';
@@ -259,7 +297,13 @@ async function scReviewInit() {
     }
     if (!result.packages.length) scNotice('Сохранённых пакетов нет. Начните подготовку в списке заявок.');
   }
-  if (scReviewId) { scReviewConnect(); await scReviewLoad(); await scReviewAutomatic(); }
+  if (scReviewId) {
+    scReviewConnect(); await scReviewLoad();
+    if (scReviewPack.entries.some(entry => !Object.hasOwn(entry, 'supplier'))) {
+      await scReviewMessage({ action: 'sc-sync' }).then(scReviewLoad).catch(() => {});
+    }
+    await scReviewAutomatic();
+  }
 }
 scReviewInit().catch(e => scNotice(e.message));
 // Source-page changes and another review tab are reflected without making API calls.

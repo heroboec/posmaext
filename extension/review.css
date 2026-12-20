@@ -16,3 +16,10 @@ th { background:#f1f5f9; } .scroll { overflow:auto; } .hint { color:#64748b; } #
 .accounts-table td:last-child { min-width: 280px; white-space: normal; overflow-wrap: anywhere; }
 .accounts-table th:first-child,.accounts-table td:first-child { position: sticky; left: 0; z-index: 1; background: white; }
 .accounts-table th:first-child { background: #f1f5f9; z-index: 2; }
+.supplier-info { margin:12px 0; padding:12px 16px; border:1px solid #dbe2ed; border-radius:8px; background:#f8fafc; }
+.supplier-info h3 { margin:0 0 8px; }
+.supplier-email-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.supplier-email { font:inherit; width: min(100%, 340px); min-width:0; padding:6px; border:1px solid #cbd5e1; border-radius:4px; background:white; }
+.supplier-stats { display:flex; flex-wrap:wrap; gap:12px 28px; margin:8px 0 0; }
+.supplier-stats dt { color:#64748b; font-size:12px; }
+.supplier-stats dd { margin:0; font-weight:600; }

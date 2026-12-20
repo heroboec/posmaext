@@ -150,6 +150,27 @@ test('bulk polling with IndexedDB preserves a concurrent paid submission and dec
   assert.ok(final.entries[0].jobs.every(j => j.check.status === 'found'));
   assert.deepEqual(final.entries[0].jobs.map(j => j.key), pack.entries[0].jobs.map(j => j.key));
 });
+test('source sync backfills supplier snapshots for old packages without HTTP, replacing jobs or losing metadata with old source scripts', async () => {
+  const w = worker(); await w.setup(); const id = await w.create();
+  const before = (await w.send({ action: 'sc-get', id })).package;
+  delete before.entries[0].supplier;
+  await w.context.api.db.set('package:' + id, before);
+  const supplier = { email: 'supplier@example.test', totalBids: 0, rejectedBids: 0, rejectedPercent: 0, totalPaid: '0,00 USD' };
+  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier }] });
+  assert.equal((await w.send({ action: 'sc-sync', id })).ok, true);
+  let after = (await w.send({ action: 'sc-get', id })).package;
+  assert.deepEqual(after.entries[0].supplier, supplier);
+  assert.deepEqual(after.entries[0].jobs, before.entries[0].jobs);
+  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2' }] });
+  await w.send({ action: 'sc-sync', id });
+  after = (await w.send({ action: 'sc-get', id })).package;
+  assert.deepEqual(after.entries[0].supplier, supplier, 'Older content script must not erase the saved supplier');
+  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier: null }] });
+  await w.send({ action: 'sc-sync', id });
+  after = (await w.send({ action: 'sc-get', id })).package;
+  assert.equal(after.entries[0].supplier, null);
+  assert.equal(w.requests.length, 0, 'Supplier sync must never call the paid API');
+});
 test('Gmail: temporary POST failure retries the same email and idempotency key through the common limiter', async () => {
   const w = worker(); await w.setup();
   await w.context.api.db.set('catalog', [{ platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] }]);

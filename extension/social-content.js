@@ -40,11 +40,27 @@ function pmSocialButton(panel) {
   }
 }
 function pmSocialCurrent(bidId) { return pmSelectableRows().find(b => b.bidId === bidId); }
-function pmSocialMetadata(item, platform) {
+function pmSocialDetails(item) {
   const next = item.row.nextElementSibling;
   const taggedDetails = next && [...next.classList].some(c => /^tr-hidden-bid-\d+$/.test(c));
-  const details = next?.classList.contains('tr-hidden-bid') &&
+  return next?.classList.contains('tr-hidden-bid') &&
     (!taggedDetails || next.classList.contains(`tr-hidden-bid-${item.bidId}`)) ? next : null;
+}
+function pmSocialSupplier(item) {
+  const email = item.row.querySelector('.bids-info-partner .bids-info-partner-email');
+  const detail = pmSocialDetails(item)?.querySelector('.bids-info-partner-detail');
+  // Only the supplier header and its own adjacent detail row. Never account previews.
+  const emailCandidates = [email?.querySelector('[data-value]')?.getAttribute('data-value'),
+    email?.querySelector('a[title]')?.getAttribute('title'), email?.querySelector('a')?.textContent];
+  const emailValue = emailCandidates.find(value => PM_SOCIAL.cleanSupplier({ email: value })?.email);
+  const value = title => [...detail?.querySelectorAll('span[title]') || []]
+    .find(node => node.getAttribute('title') === title && !node.classList.contains('bids-table-new-detail-sum-payments-icon'))?.textContent;
+  return PM_SOCIAL.cleanSupplier({ email: emailValue,
+    totalBids: value('общее количество'), rejectedBids: value('отклоненные'),
+    rejectedPercent: value('% отклоненных'), totalPaid: value('сумма всех выплат партнеру') });
+}
+function pmSocialMetadata(item, platform) {
+  const details = pmSocialDetails(item);
   const properties = [];
   if (details) {
     details.querySelectorAll('.bid-macro-display-row').forEach(row => {
@@ -65,7 +81,7 @@ function pmSocialMetadata(item, platform) {
   const category = pmGetRowCategory(item.row);
   return { bidId: item.bidId, status: item.select.value, category: category?.name || '',
     subcategory: (item.row.querySelector('[data-section-subcategory]')?.textContent || categorySpans[1]?.textContent || category?.subcategory || '').replace(/^[\s\\/]+/, '').trim(),
-    platform, title, description, format, properties };
+    platform, title, description, format, properties, supplier: pmSocialSupplier(item) };
 }
 function pmSocialAccountPreview(item) {
   // Never read another bid's preview, the shortened visible text or arbitrary data-value.
@@ -201,7 +217,14 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if (!msg.entries.some(e => pmSocialCurrent(e.bidId))) throw new Error('Заявок пакета нет в этом списке');
       pmSocialPackages.set(msg.packageId, new Map(msg.entries.map(e => [e.bidId, e.status]))); return {};
     }
-    if (msg.command === 'snapshot') return { entries: msg.entries.map(e => ({ bidId: e.bidId, status: pmSocialCurrent(e.bidId)?.select.value ?? null })) };
+    if (msg.command === 'snapshot') {
+      const currentRows = new Map(pmSelectableRows().map(row => [row.bidId, row]));
+      return { entries: msg.entries.map(e => {
+        const current = currentRows.get(e.bidId);
+        return { bidId: e.bidId, status: current?.select.value ?? null,
+          ...(current ? { supplier: pmSocialSupplier(current) } : {}) };
+      }) };
+    }
     if (msg.command === 'account-preview') {
       const entry = msg.entries.find(e => e.bidId === msg.bidId && e.status === msg.status);
       if (!entry) throw new Error('Заявка не входит в пакет');

@@ -141,6 +141,34 @@ const PM_SOCIAL = (() => {
     return !!json && !json.error && json.status !== 'error' &&
       (json.code === 0 || json.status === 'ok' || json.status === 'success' || json.success === true);
   }
+  function cleanSupplier(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const text = v => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
+    const count = v => {
+      if (typeof v === 'string') {
+        v = v.replace(/\s/g, '');
+        if (!/^\d+$/.test(v)) return null;
+        v = Number(v);
+      }
+      return Number.isSafeInteger(v) && v >= 0 ? v : null;
+    };
+    const email = text(value.email);
+    const local = email.split('@')[0];
+    const paid = text(value.totalPaid);
+    let percent = value.rejectedPercent;
+    if (typeof percent === 'string') {
+      percent = percent.trim();
+      percent = /^\d+(?:[.,]\d+)?\s*%?$/.test(percent) ? Number(percent.replace('%', '').replace(',', '.').trim()) : null;
+    }
+    const supplier = {
+      email: email.length <= 254 && local.length <= 64 && !local.startsWith('.') && !local.endsWith('.') && !email.includes('..') &&
+        /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/i.test(email) ? email : null,
+      totalBids: count(value.totalBids), rejectedBids: count(value.rejectedBids),
+      rejectedPercent: typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? percent : null,
+      totalPaid: paid.length <= 100 && /^\d[\d ,.]* [A-Z]{3}$/.test(paid) ? paid : null,
+    };
+    return Object.values(supplier).some(v => v !== null) ? supplier : null;
+  }
   function sameQuery(expected, actual) {
     if (!actual || actual.platform !== expected.platform || typeof actual.identifier !== 'string') return false;
     if (expected.platform === 'linkedin') {
@@ -184,6 +212,6 @@ const PM_SOCIAL = (() => {
     return action;
   }
   return { defaults, fields, statuses, normalize, valid, rows, sample, types, serverSuccess, manualColumn,
-    profileURL, resolve, splitColumns, autoAction, resumeAttempts, gmailStatuses, sameQuery,
+    profileURL, resolve, splitColumns, autoAction, resumeAttempts, gmailStatuses, sameQuery, cleanSupplier,
     retryLimit, aiRetryLimit, retryDelay, apiInterval, apiMinuteLimit, apiMinuteWindow, pollInterval, statusBatchLimit, resultBatchLimit };
 })();
