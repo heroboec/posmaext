@@ -14,6 +14,7 @@ const PM_DIAG = (() => {
       if (bytes <= maxBytes && record.time >= Date.now() - ttl) break;
       bytes -= record.size; records.delete(id); head++;
       dropped.add(scope(record.data.packId, record.data.bidId));
+      for (const participant of record.data.participants || []) dropped.add(scope(record.data.packId, participant.bidId));
     }
     if (head > 1024) { order = order.slice(head); head = 0; }
   }
@@ -90,7 +91,8 @@ const PM_DIAG = (() => {
   }
   function get(packId, bidId, query, rowId) {
     prune();
-    const all = [...records.values()].map(r => r.data).filter(r => r.packId === packId && r.bidId === bidId);
+    const all = [...records.values()].map(r => r.data).filter(r => r.packId === packId &&
+      (r.bidId === bidId || r.participants?.some(p => p.bidId === bidId)));
     const filtered = !!query || rowId !== undefined;
     const refs = query ? all.filter(r => r.kind === 'link' && r.queryKey === queryKey(query)) :
       rowId !== undefined ? all.filter(r => r.kind === 'row' && r.id === rowId) : [];
@@ -100,7 +102,9 @@ const PM_DIAG = (() => {
     const socialKeys = query ? [queryKey(query)] : all.filter(r => r.kind === 'link' && relevant(r)).map(r => r.queryKey);
     const sourceRows = all.filter(r => r.kind === 'row');
     const selectedRows = sourceRows.filter(relevant);
-    const social = all.filter(r => r.kind === 'social' && (!filtered || socialKeys.includes(r.queryKey)));
+    const social = all.filter(r => r.kind === 'social' && (!filtered ||
+      (r.bidId === bidId && socialKeys.includes(r.queryKey)) ||
+      r.participants?.some(p => p.bidId === bidId && socialKeys.includes(p.queryKey))));
     return redact({
       available: selectedRows.length + ai.length + social.length > 0, truncated: dropped.has(scope(packId, bidId)),
       rowChoices: sourceRows.map(({id,index,time}) => ({id,index,time})),

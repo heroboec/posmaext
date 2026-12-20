@@ -63,6 +63,84 @@ test('AI: credentials protected, custom endpoint binding and HTTPS validation', 
   assert.equal((await w.send({ action: 'ai-config-get' }, options)).hasKey, false);
   assert.equal((await w.configure({ url: 'http://remote.example.test/' })).ok, false);
 });
+test('LinkedIn pipeline: built-in mapping, URL-only model prompt, canonical dedup and canonical API response', async () => {
+  for (const types of [['username', 'url'], ['username'], ['url']]) {
+    const w = setup(); await w.configure();
+    const config = await w.send({ action: 'sc-config-get' }, options);
+    assert.equal(config.mapping.LinkedIn, 'linkedin', 'Existing settings gain the built-in mapping');
+    await w.ctx.db.set('catalog', [{ platform: 'linkedin', identifier_types: types }]);
+    const run = await w.send({ action: 'sc-auto-create', packageId: webcrypto.randomUUID(), entries: [
+      { bidId: '42', status: '2', category: 'LinkedIn', platform: 'linkedin', properties: [] },
+    ] });
+    assert.equal(run.ok, true, run.error);
+    const urls = ['https://linkedin.com/in/Example-Person/', 'https://www.linkedin.com/in/example-person/'];
+    w.ctx.fetch = async (url, init) => {
+      w.requests.push({ url, init });
+      if (url.includes('/chat/completions')) {
+        const prompt = JSON.parse(init.body).messages[0].content;
+        assert.match(prompt, /LinkedIn PERSONAL PROFILE URL/);
+        assert.match(prompt, /NOT a bare username/);
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ accounts: urls.map((identifier, index) =>
+            ({ index, type: types.includes('url') ? 'url' : 'username', identifier })) }) } }],
+        }) };
+      }
+      return { ok: true, status: 202, headers: new Headers(), json: async () => ({ id: webcrypto.randomUUID(),
+        status: 'found', query: { platform: 'linkedin', identifier_type: 'username', identifier: 'example-person' },
+        result: { data: { followers: 0, friends: 12, following: 12, registration_date: '2020-05' } },
+      }) };
+    };
+    const result = await w.extract(run, '42', urls.map(url => url + ':SYNTHETIC_PASSWORD'));
+    assert.equal(result.ok, true, result.error);
+    const jobs = (await w.ctx.db.get('package:' + run.id)).entries[0].jobs;
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].query.identifier_type, types.includes('url') ? 'url' : 'username');
+    assert.equal(jobs[0].query.identifier, types.includes('url') ? urls[1] : 'example-person');
+    assert.doesNotMatch(JSON.stringify(jobs), /SYNTHETIC_PASSWORD/);
+    w.connect(run.id);
+    const submitted = await w.send({ action: 'sc-submit', id: run.id, bidId: '42', job: 0, client: 'client' },
+      { url: 'chrome-extension://test/review.html' });
+    assert.equal(submitted.ok, true, submitted.error);
+    assert.equal(w.requests.length, 2, 'One AI call and one paid submission, not a check per alias URL');
+    assert.equal((await w.ctx.db.get('package:' + run.id)).entries[0].jobs[0].key, jobs[0].key);
+  }
+});
+test('LinkedIn AI never builds a URL from a bare login, another row or secret blob', () => {
+  const w = setup(); vm.runInContext('globalThis.parseLinkedIn = aiParse;', w.ctx);
+  for (const row of ['example-person:SYNTHETIC_PASSWORD', '{"url":"https://linkedin.com/company/example-person"}',
+    '{"cookie":"https://linkedin.com/in/example-person/"}',
+    'https://linkedin.com/in/someone-else/:SYNTHETIC_PASSWORD', 'SYNTHETIC_BASE64']) {
+    assert.throws(() => w.ctx.parseLinkedIn({ choices: [{ message: { content: JSON.stringify({
+      accounts: [{ index: 0, type: 'url', identifier: 'https://linkedin.com/in/example-person/' }],
+    }) } }] }, [row], 'linkedin', ['url']));
+  }
+});
+test('LinkedIn manual recovery preserves existing URL job/key if the catalog later offers only username', async () => {
+  const w = setup(); await w.configure();
+  await w.ctx.db.set('catalog', [{ platform: 'linkedin', identifier_types: ['url'] }]);
+  const run = await w.send({ action: 'sc-auto-create', packageId: webcrypto.randomUUID(), entries: [
+    { bidId: '42', status: '2', category: 'LinkedIn', platform: 'linkedin', properties: [] },
+  ] });
+  const url = 'https://www.linkedin.com/in/example-person/';
+  w.ctx.fetch = async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => ({
+    choices: [{ message: { content: JSON.stringify({ accounts: [{ index: 0, type: 'url', identifier: url }] }) } }],
+  }) });
+  assert.equal((await w.extract(run, '42', [url + ':SYNTHETIC_PASSWORD'])).ok, true);
+  const pack = await w.ctx.db.get('package:' + run.id), original = structuredClone(pack.entries[0].jobs[0]);
+  pack.entries[0].extractedIndexes = []; pack.entries[0].extractionState = 'error';
+  await w.ctx.db.set('package:' + run.id, pack);
+  await w.ctx.db.set('catalog', [{ platform: 'linkedin', identifier_types: ['username'] }]);
+  w.ctx.chrome.tabs.sendMessage = async () => ({ ok: true, rows: [url + ':SYNTHETIC_PASSWORD'] });
+  w.ctx.fetch = () => { throw new Error('Manual recovery must not call any API'); };
+  const sender = { url: 'chrome-extension://test/review.html' };
+  const preview = await w.send({ action: 'ai-manual-preview', id: run.id, bidId: '42' }, sender);
+  const applied = await w.send({ action: 'ai-manual-apply', id: run.id, bidId: '42', digest: preview.digest,
+    runId: preview.runId, delimiter: ':', column: 0, type: 'auto' }, sender);
+  assert.equal(applied.ok, true, applied.error); assert.equal(applied.added, 0);
+  const jobs = (await w.ctx.db.get('package:' + run.id)).entries[0].jobs;
+  assert.equal(jobs.length, 1); assert.equal(jobs[0].key, original.key);
+  assert.equal(jobs[0].query.identifier, original.query.identifier);
+});
 test('Gmail: extract only full standalone emails, deduplicate, submit and retrieve status without another POST', async () => {
   const w = setup(); await w.configure();
   await w.ctx.db.set('catalog', [{ platform: 'gmail', identifier_types: ['email'] }]);

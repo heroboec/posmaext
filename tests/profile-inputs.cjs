@@ -6,6 +6,30 @@ const ctx = vm.createContext({ URL });
 vm.runInContext(fs.readFileSync('extension/social-common.js', 'utf8') + '\nglobalThis.common = PM_SOCIAL;', ctx);
 const common = ctx.common;
 const plain = value => JSON.parse(JSON.stringify(value));
+test('LinkedIn: only full personal-profile URLs, canonical query matching and catalog-constrained transport', () => {
+  const url = 'https://www.linkedin.com/in/example-person/';
+  assert.equal(common.defaults.LinkedIn, 'linkedin');
+  for (const value of ['https://linkedin.com/in/Example-Person', url]) {
+    assert.deepEqual(plain(common.resolve('linkedin', 'auto', value, ['url', 'username'])), { type: 'url', identifier: url });
+    assert.deepEqual(plain(common.resolve('linkedin', 'auto', value, ['username'])), { type: 'username', identifier: 'example-person' });
+    assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },
+      { platform: 'linkedin', identifier_type: 'username', identifier: 'example-person' }), true);
+  }
+  for (const value of ['example-person', '123456', 'https://linkedin.com/company/example-person',
+    'https://linkedin.com/jobs/example-person', 'https://linkedin.com/in/example-person/posts', 'https://linkedin.com/in/@example-person/',
+    'https://linkedin.com/in/example-person?tracking=1', 'https://linkedin.com/in/example-person#about',
+    'http://linkedin.com/in/example-person', 'https://linkedin.com.evil.example/in/example-person',
+    'https://evil.example@linkedin.com/in/example-person', 'https://linkedin.com:443/in/example-person',
+    'https://linkedin.com/in/%65xample-person', 'https://lnkd.in/abc', 'https://linkedin.com/in/../in/example-person']) {
+    assert.equal(common.resolve('linkedin', 'auto', value), null, value);
+  }
+  assert.equal(common.resolve('linkedin', 'auto', url, []), null);
+  assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },
+    { platform: 'linkedin', identifier_type: 'username', identifier: 'someone-else' }), false);
+  assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },
+    { platform: 'instagram', identifier_type: 'username', identifier: 'example-person' }), false);
+  assert.deepEqual(plain(common.types([{ platform: 'linkedin', identifier_types: ['username', 'url', 'id'] }], 'linkedin')), ['username', 'url']);
+});
 
 test('profile inputs: all requested platforms accept handles and matching profile URLs', () => {
   const examples = [

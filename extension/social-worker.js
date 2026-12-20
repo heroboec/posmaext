@@ -83,6 +83,7 @@ function scRecovered() {
   return task;
 }
 async function scApi(path, { method = 'GET', query, key, owner, binding, preflight, diagnostic, onStart, progress } = {}) {
+  const retryNote = path === 'checks/statuses' ? 'повторяется только бесплатное чтение; новые проверки не создаются' : 'повтор использует прежний ключ';
   // One FIFO admission queue for POST, GET, catalog calls and retries across tabs.
   // Release the slot after starting fetch(), never after receiving its response.
   progress?.('queue');
@@ -133,7 +134,8 @@ async function scApi(path, { method = 'GET', query, key, owner, binding, preflig
       progress?.('response');
       outcome = Promise.resolve(fetch(new URL('api/v1/' + path, config.url).href, {
         method, credentials: 'omit', redirect: 'error', cache: 'no-store',
-        headers: { Authorization: 'Bearer ' + config.key, ...(query ? { 'Content-Type': 'application/json', 'Idempotency-Key': key } : {}) },
+        headers: { Authorization: 'Bearer ' + config.key, ...(query ? { 'Content-Type': 'application/json' } : {}),
+          ...(key ? { 'Idempotency-Key': key } : {}) },
         ...(query ? { body: JSON.stringify(query) } : {}), signal: AbortSignal.timeout(30000),
       })).then(response => ({ response }), error => ({ error }));
     } catch (error) { outcome = Promise.resolve({ error }); }
@@ -153,7 +155,7 @@ async function scApi(path, { method = 'GET', query, key, owner, binding, preflig
   } catch (err) {
     PM_DIAG.error(trace, err);
     await scBackoff();
-    throw Object.assign(new Error('Нет ответа от Social Check: сеть, TLS, CORS или таймаут; повтор использует прежний ключ'), {
+    throw Object.assign(new Error('Нет ответа от Social Check: сеть, TLS, CORS или таймаут; ' + retryNote), {
       retryable: true, errorKind: err?.name === 'TimeoutError' ? 'timeout' : 'network' });
   }
   // Publish cooldown as soon as headers arrive, before reading diagnostic bodies.
@@ -179,14 +181,14 @@ async function scApi(path, { method = 'GET', query, key, owner, binding, preflig
   try { json = captured ? captured.json() : await response.json(); } catch (err) {
     PM_DIAG.error(trace, err);
     await scBackoff();
-    throw Object.assign(new Error('API вернул некорректный JSON; повтор использует прежний ключ'), {
+    throw Object.assign(new Error('API вернул некорректный JSON; ' + retryNote), {
       retryable: true, errorKind: err?.name === 'TimeoutError' ? 'timeout' : 'invalid_response', httpStatus: response.status });
   }
   return json;
 }
 function scCleanEntry(entry) {
   if (!/^\d+$/.test(entry.bidId) || !Object.values(PM_SOCIAL.defaults).includes(entry.platform)) throw new Error('Некорректная заявка');
-  if (!['username', 'id', 'email'].includes(entry.type) || !Array.isArray(entry.identifiers) || entry.identifiers.length < 1 || entry.identifiers.length > 2 ||
+  if (!['username', 'id', 'email', 'url'].includes(entry.type) || !Array.isArray(entry.identifiers) || entry.identifiers.length < 1 || entry.identifiers.length > 2 ||
       new Set(entry.identifiers).size !== entry.identifiers.length || entry.identifiers.some(v => !PM_SOCIAL.valid(entry.platform, entry.type, v))) throw new Error('Некорректная выборка');
   if (!Number.isInteger(Number(entry.column)) || Number(entry.column) < 0 || Number(entry.column) > 1000 ||
       !Number.isInteger(Number(entry.pageRows)) || Number(entry.pageRows) < entry.identifiers.length) throw new Error('Некорректный столбец или размер страницы');
@@ -314,6 +316,9 @@ async function scHandle(msg, sender) {
       changed = true;
     }
     if (changed) await scSave(pack);
+    for (const entry of pack.entries) for (let i = 0; i < entry.jobs.length; i++) {
+      if (entry.jobs[i].requestAction === 'sc-refresh' && scInFlight.has(JSON.stringify([pack.id, entry.bidId, i]))) entry.jobs[i].polling = true;
+    }
     const limit = await PM_DB.get('api-limit'), rate = await PM_DB.get('api-rate');
     return { package: pack, sameStore: pack.binding === await scBinding(await scConfig()),
       apiQueue: { resumeAt: Math.max(limit?.next || 0, scRateNext(scRepairRateClock(rate))),
@@ -365,6 +370,38 @@ async function scHandle(msg, sender) {
     }
     await scSave(pack); return {};
   }
+  if (msg.action === 'sc-poll') {
+    if (!scPage(sender, 'review.html')) throw new Error('Откройте страницу результатов');
+    if (pack.binding !== await scBinding(await scConfig())) throw new Error('URL или ключ магазина изменились. Для этого пакета API заблокирован');
+    const owner = pack.id + ':' + msg.client;
+    scAssertLive(owner);
+    if (pack.auto && pack.aiPaused && msg.manual !== true) return {};
+    const targets = [], joined = new Set();
+    for (const entry of pack.entries) for (let index = 0; index < entry.jobs.length; index++) {
+      const job = entry.jobs[index], slot = JSON.stringify([pack.id, entry.bidId, index]);
+      if (!job.check?.id || (msg.manual !== true && PM_SOCIAL.autoAction(job) !== 'sc-refresh')) continue;
+      if (scInFlight.has(slot)) { joined.add(scInFlight.get(slot)); continue; }
+      const used = msg.manual === true ? 0 : PM_SOCIAL.resumeAttempts(job, 'sc-refresh');
+      job.requestAction = 'sc-refresh'; job.requestState = used ? 'retry_wait' : 'queued';
+      job.attemptCount = used; job.retryCount = Math.max(0, used - 1);
+      job.retryAt = used ? job.retryAt || Date.now() + PM_SOCIAL.retryDelay : 0;
+      job.error = null; job.errorKind = null; job.lastHttpStatus = null;
+      targets.push({ bidId: entry.bidId, index, slot, job });
+    }
+    if (targets.length) {
+      await scSave(pack);
+      const running = scPollRun(msg, pack, owner, targets);
+      for (const target of targets) { target.running = running; scInFlight.set(target.slot, running); }
+      const done = () => { for (const target of targets) if (scInFlight.get(target.slot) === running) scInFlight.delete(target.slot); };
+      running.then(done, done); joined.add(running);
+    }
+    return async () => {
+      const outcomes = await Promise.allSettled([...joined]);
+      const failed = outcomes.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      return {};
+    };
+  }
   const entry = pack.entries.find(e => e.bidId === msg.bidId);
   if (!entry) throw new Error('Заявка не входит в пакет');
   if (msg.action === 'sc-decision') {
@@ -407,7 +444,7 @@ async function scJobProgress(msg, pack, job) {
     const target = latest.entries.find(e => e.bidId === msg.bidId)?.jobs[msg.job];
     if (!target || target.key !== job.key) throw new Error('Проверка в пакете изменилась');
     for (const field of ['error', 'retryCount', 'requestAction', 'requestState', 'attemptCount',
-      'retryAt', 'lastAttemptAt', 'errorKind', 'lastHttpStatus', 'retryable', 'nextPollAt']) target[field] = job[field] ?? null;
+      'retryAt', 'lastAttemptAt', 'errorKind', 'lastHttpStatus', 'retryable', 'nextPollAt', 'pollResults']) target[field] = job[field] ?? null;
     if (job.check) target.check = job.check;
     if (job.rejected) target.rejected = true;
     await scSave(latest);
@@ -440,11 +477,10 @@ async function scRunCheck(msg, pack, entry, job, owner, used = 0) {
         ? await scApi('checks', { ...request, method: 'POST', query: job.query, key: job.key })
         : await scApi('checks/' + encodeURIComponent(job.check.id), request);
       if (typeof check?.id !== 'string' || !Object.hasOwn(PM_SOCIAL.statuses, check.status) ||
-          !check.query || check.query.platform !== job.query.platform || check.query.identifier_type !== job.query.identifier_type ||
-          typeof check.query.identifier !== 'string' ||
-          PM_SOCIAL.normalize(job.query.identifier_type, check.query.identifier) !== PM_SOCIAL.normalize(job.query.identifier_type, job.query.identifier) ||
+          !PM_SOCIAL.sameQuery(job.query, check.query) ||
            (job.check?.id && job.check.id !== check.id)) throw Object.assign(new Error('Некорректный ответ проверки; повтор использует прежний ключ'), { retryable: true, errorKind: 'invalid_response' });
       job.check = check; job.error = null; job.requestState = 'confirmed'; job.retryable = false;
+      job.pollResults = false;
       job.nextPollAt = ['pending', 'running'].includes(check.status) ? Date.now() + PM_SOCIAL.pollInterval : 0;
       job.errorKind = null; job.lastHttpStatus = null; job.retryAt = 0; error = null; break;
     } catch (e) {
@@ -472,6 +508,146 @@ async function scRunCheck(msg, pack, entry, job, owner, used = 0) {
   }
   await scJobProgress(msg, pack, job);
   if (error) throw error;
+  return {};
+}
+function scPollChunks(targets, limit) {
+  const ids = new Map(), chunks = [];
+  for (const target of targets) {
+    const id = target.job.check.id;
+    if (!ids.has(id)) ids.set(id, []);
+    ids.get(id).push(target);
+  }
+  let chunk = [], size = 0;
+  for (const group of ids.values()) {
+    if (size === limit) { chunks.push(chunk); chunk = []; size = 0; }
+    chunk.push(...group); size++;
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
+}
+async function scPollProgress(pack, targets, verify = false) {
+  await scExclusive(async () => {
+    const latest = await scPackage(pack.id);
+    for (const { bidId, index, job } of targets) {
+      const target = latest.entries.find(e => e.bidId === bidId)?.jobs[index];
+      if (!target || target.key !== job.key || target.check?.id !== job.check.id) throw new Error('Проверка в пакете изменилась');
+      if (verify) continue;
+      for (const field of ['error', 'retryCount', 'requestAction', 'requestState', 'attemptCount',
+        'retryAt', 'lastAttemptAt', 'errorKind', 'lastHttpStatus', 'retryable', 'nextPollAt', 'pollResults']) target[field] = job[field] ?? null;
+      target.check = job.check;
+    }
+    if (!verify) await scSave(latest);
+  });
+}
+const scPollInvalid = () => Object.assign(new Error('Некорректный ответ массового опроса; новые проверки не создаются'), {
+  retryable: true, errorKind: 'invalid_response' });
+function scPollRelease(targets) {
+  for (const target of targets) if (scInFlight.get(target.slot) === target.running) scInFlight.delete(target.slot);
+}
+async function scPollRead(msg, pack, owner, targets, includeResults) {
+  let active = targets, failures = 0;
+  while (active.length) {
+    let diagnostic;
+    try {
+      const waitUntil = Math.max(...active.map(t => t.job.retryAt || 0));
+      if (waitUntil > Date.now()) await scSleep(waitUntil - Date.now());
+      scAssertLive(owner);
+      for (const { job } of active) { job.requestState = 'queued'; job.retryAt = 0; }
+      await scPollProgress(pack, active);
+      const ids = [...new Set(active.map(t => t.job.check.id))];
+      if (ids.some(id => !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id))) {
+        throw new Error('Некорректный ID проверки для массового опроса');
+      }
+      diagnostic = { packId: pack.id, bidId: active[0].bidId, query: active[0].job.query,
+        participants: active.map(t => ({ bidId: t.bidId, queryKey: PM_DIAG.queryKey(t.job.query) })),
+        attempt: Math.max(...active.map(t => (t.job.attemptCount || 0) + 1)),
+        request: { ids, include_results: includeResults } };
+      const response = await scApi('checks/statuses', {
+        method: 'POST', query: { ids, ...(includeResults ? { include_results: true } : {}) },
+        owner, binding: pack.binding, diagnostic,
+        preflight: async () => {
+          const latest = await scPackage(pack.id);
+          if (latest.auto && latest.aiPaused && msg.manual !== true) throw new Error('Подготовка приостановлена');
+          await scPollProgress(pack, active, true);
+        },
+        onStart: async () => {
+          for (const { job } of active) {
+            job.requestState = 'sending'; job.attemptCount = (job.attemptCount || 0) + 1;
+            job.retryCount = job.attemptCount - 1; job.lastAttemptAt = Date.now();
+          }
+          await scPollProgress(pack, active);
+        },
+      });
+      if (!Array.isArray(response?.results) || response.results.length !== ids.length) throw scPollInvalid();
+      const results = new Map();
+      for (const check of response.results) {
+        if (!check || !ids.includes(check.id) || results.has(check.id) || !Object.hasOwn(PM_SOCIAL.statuses, check.status)) throw scPollInvalid();
+        results.set(check.id, check);
+      }
+      // Validate the entire chunk before touching any stored result. Never zip by order.
+      if (includeResults && active.some(t => !PM_SOCIAL.sameQuery(t.job.query, results.get(t.job.check.id)?.query))) throw scPollInvalid();
+      const ready = [], confirmed = [];
+      for (const target of active) {
+        const job = target.job, check = results.get(job.check.id);
+        if (!includeResults && !['pending', 'running'].includes(check.status)) { ready.push(target); continue; }
+        job.check = includeResults ? check : { ...job.check, status: check.status };
+        job.pollResults = false;
+        job.requestState = 'confirmed'; job.retryable = false; job.retryAt = 0;
+        job.error = null; job.errorKind = null; job.lastHttpStatus = null;
+        job.nextPollAt = ['pending', 'running'].includes(check.status) ? Date.now() + PM_SOCIAL.pollInterval : 0;
+        confirmed.push(target);
+      }
+      if (confirmed.length) {
+        await scPollProgress(pack, confirmed);
+        scPollRelease(confirmed);
+      }
+      // A full-result read is a new bounded read cycle, never a new paid check.
+      for (const { job } of ready) {
+        job.pollResults = true; job.requestState = 'queued'; job.attemptCount = 0; job.retryCount = 0;
+        job.error = null; job.errorKind = null; job.lastHttpStatus = null; job.retryable = false;
+      }
+      if (ready.length) await scPollProgress(pack, ready);
+      return { ready, failures };
+    } catch (error) {
+      PM_DIAG.error(diagnostic?.traceId, error);
+      const retrying = [];
+      for (const target of active) {
+        const job = target.job;
+        job.error = error.message; job.retryable = !!error.retryable; job.lastHttpStatus = error.httpStatus || null;
+        job.errorKind = error.errorKind || (error.httpStatus === 408 ? 'timeout' : error.httpStatus === 429 ? 'rate_limit' :
+          error.httpStatus >= 500 ? 'server' : [401, 403].includes(error.httpStatus) ? 'auth' :
+          error.httpStatus === 402 ? 'balance' : error.httpStatus ? 'api' : 'local');
+        if (error.retryable && job.attemptCount < PM_SOCIAL.retryLimit + 1) {
+          job.requestState = 'retry_wait';
+          job.retryAt = Math.max(Date.now() + PM_SOCIAL.retryDelay, (await PM_DB.get('api-limit'))?.next || 0);
+          retrying.push(target);
+        } else {
+          job.requestState = error.httpStatus || error.retryable ? 'failed' : 'paused';
+          failures++;
+        }
+      }
+      await scPollProgress(pack, active);
+      scPollRelease(active.filter(t => !retrying.includes(t)));
+      active = retrying;
+    }
+  }
+  return { ready: [], failures };
+}
+async function scPollRun(msg, pack, owner, targets) {
+  const pending = [], ready = [];
+  for (const target of targets) {
+    (!target.job.pollResults && ['pending', 'running'].includes(target.job.check.status) ? pending : ready).push(target);
+  }
+  const tasks = scPollChunks(pending, PM_SOCIAL.statusBatchLimit).map(async chunk => {
+    const read = await scPollRead(msg, pack, owner, chunk, false);
+    const details = await Promise.allSettled(scPollChunks(read.ready, PM_SOCIAL.resultBatchLimit)
+      .map(group => scPollRead(msg, pack, owner, group, true)));
+    if (read.failures || details.some(r => r.status === 'rejected' || r.value.failures)) throw new Error('Группа опроса не завершилась');
+  });
+  tasks.push(...scPollChunks(ready, PM_SOCIAL.resultBatchLimit).map(chunk => scPollRead(msg, pack, owner, chunk, true)));
+  const outcomes = await Promise.allSettled(tasks);
+  const failed = outcomes.filter(r => r.status === 'rejected' || r.value?.failures);
+  if (failed.length) throw new Error('Часть групп массового опроса не завершилась. Причины сохранены в строках; успешные результаты сохранены.');
   return {};
 }
 chrome.runtime.onConnect.addListener(port => {

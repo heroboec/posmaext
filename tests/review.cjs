@@ -284,17 +284,66 @@ test('accepted results are polled while another POST is slow, with no duplicate 
     const send = s.w.chrome.runtime.sendMessage; let finish, posts = 0;
     s.w.chrome.runtime.sendMessage = msg => {
       if (msg.action === 'sc-submit') { posts++; return new Promise(resolve => { finish = resolve; }); }
-      if (msg.action === 'sc-refresh') s.pack.entries[0].jobs[msg.job].check.status = 'found';
+      if (msg.action === 'sc-poll') s.pack.entries[0].jobs[2].check.status = 'found';
       return send(msg);
     };
     s.w.document.getElementById('check').click(); await settle();
     await s.intervals[0](); await settle();
     assert.equal(posts, 1);
-    assert.equal(s.messages.filter(m => m.action === 'sc-refresh').length, 1);
+    assert.equal(s.messages.filter(m => m.action === 'sc-poll').length, 1);
     assert.equal(s.w.document.querySelectorAll('tbody tr')[2].children[1].textContent, 'Найден');
     await s.intervals[0](); await settle();
-    assert.equal(s.messages.filter(m => m.action === 'sc-refresh').length, 1);
+    assert.equal(s.messages.filter(m => m.action === 'sc-poll').length, 1);
     finish({ ok: true }); await settle();
+  } finally { s.dom.window.close(); }
+});
+test('hundreds of ready accepted jobs use one worker poll message and do not duplicate it during redraws', async () => {
+  const s = await review([job('found')], false, { auto: true });
+  try {
+    s.pack.entries[0].jobs.push(...Array.from({ length: 250 }, () => job('pending')));
+    await s.w.eval('scReviewLoad()');
+    let finish, polls = 0;
+    const send = s.w.chrome.runtime.sendMessage;
+    s.w.chrome.runtime.sendMessage = msg => {
+      if (msg.action !== 'sc-poll') return send(msg);
+      polls++;
+      for (const profile of s.pack.entries[0].jobs) if (profile.check.status === 'pending') profile.polling = true;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    s.w.document.getElementById('refresh').click(); await settle();
+    assert.equal(polls, 1);
+    await s.intervals[0](); await settle();
+    await s.intervals[0](); await settle();
+    assert.equal(polls, 1, 'Rendering while a poll is running must not create another group cycle');
+    assert.equal(s.messages.filter(m => m.action === 'sc-refresh').length, 0);
+    for (const profile of s.pack.entries[0].jobs) { profile.check.status = 'found'; delete profile.polling; }
+    finish({ ok: true }); await settle();
+    assert.equal(s.w.document.getElementById('refresh').disabled, false);
+  } finally { s.dom.window.close(); }
+});
+test('LinkedIn table labels connections correctly and manual chooser requires a personal-profile URL', async () => {
+  const profile = job('found');
+  profile.query = { platform: 'linkedin', identifier_type: 'url', identifier: 'https://www.linkedin.com/in/example-person/' };
+  profile.check.result.data.friends = 0; profile.check.result.data.following = 0;
+  const s = await review([profile], false, { auto: true, entry: {
+    platform: 'linkedin', category: 'LinkedIn', extractionState: 'error', extractionError: 'Synthetic unresolved URL',
+  } });
+  try {
+    const headers = [...s.w.document.querySelectorAll('th')].map(n => n.textContent);
+    assert.ok(headers.includes('Контакты')); assert.equal(headers.includes('Подписки'), false);
+    assert.equal(s.w.document.querySelector('tbody tr').children[headers.indexOf('Контакты')].textContent, '0');
+    const send = s.w.chrome.runtime.sendMessage;
+    s.w.chrome.runtime.sendMessage = msg => msg.action === 'ai-manual-preview' ? Promise.resolve({
+      ok: true, rows: [{ index: 0, value: 'https://www.linkedin.com/in/example-person/:SYNTHETIC_PASSWORD' }],
+      digest: 'synthetic-digest', runId: 'synthetic-run', types: ['url', 'username'], platform: 'linkedin',
+    }) : send(msg);
+    s.w.document.querySelector('.pm-manual-open').click(); await settle();
+    const root = s.w.document.querySelector('.pm-modal-backdrop').shadowRoot;
+    assert.match(root.textContent, /полную HTTPS-ссылку на личный профиль/);
+    const column = root.querySelector('.pm-manual-column'); column.value = '0'; column.dispatchEvent(new s.w.Event('change'));
+    assert.equal(root.querySelector('.pm-manual-apply').disabled, false);
+    root.querySelector('.pm-manual-apply').click(); await settle();
+    assert.equal(s.messages.find(m => m.action === 'ai-manual-apply').type, 'auto');
   } finally { s.dom.window.close(); }
 });
 test('an automatic batch started by the interval never holds the progress-refresh lock', async () => {

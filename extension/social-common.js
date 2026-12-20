@@ -4,14 +4,16 @@
 const PM_SOCIAL = (() => {
   // One shared 3/s budget, with a small margin for network/server scheduling jitter.
   const retryLimit = 10, aiRetryLimit = 3, retryDelay = 2000, apiInterval = 350;
-  const apiMinuteLimit = 300, apiMinuteWindow = 60000, pollInterval = 10000;
+  const apiMinuteLimit = 300, apiMinuteWindow = 60000, pollInterval = 4000;
+  const statusBatchLimit = 200, resultBatchLimit = 20;
   const defaults = { Instagram: 'instagram', Twitter: 'x', X: 'x', 'x.com(Twitter)': 'x',
-    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail' };
+    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail', LinkedIn: 'linkedin' };
   const supported = { instagram: ['username'], facebook: ['username', 'id'], x: ['username'],
-    tiktok: ['username', 'id'], youtube: ['username', 'id'], reddit: ['username'], gmail: ['email'] };
+    tiktok: ['username', 'id'], youtube: ['username', 'id'], reddit: ['username'], gmail: ['email'], linkedin: ['url', 'username'] };
   const hosts = { instagram: ['instagram.com', 'www.instagram.com'], facebook: ['facebook.com', 'www.facebook.com'],
     x: ['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'], tiktok: ['tiktok.com', 'www.tiktok.com'],
-    youtube: ['youtube.com', 'www.youtube.com'], reddit: ['reddit.com', 'www.reddit.com'] };
+    youtube: ['youtube.com', 'www.youtube.com'], reddit: ['reddit.com', 'www.reddit.com'],
+    linkedin: ['linkedin.com', 'www.linkedin.com'] };
   const reserved = {
     instagram: ['p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'direct'],
     facebook: ['share', 'sharer', 'sharer.php', 'profile.php', 'watch', 'reel', 'reels', 'stories',
@@ -36,11 +38,12 @@ const PM_SOCIAL = (() => {
       return local.length <= 64 && !local.startsWith('.') && !local.endsWith('.') && !local.includes('..');
     }
     if (type === 'email') return false;
+    if (platform === 'linkedin' && type === 'url') return !!profileURL(platform, value);
     if (type === 'id') return ['facebook', 'tiktok'].includes(platform) ? /^\d{1,100}$/.test(value) : platform === 'youtube' && /^UC[\w-]{22}$/.test(value);
     if (type !== 'username') return false;
     const patterns = { instagram: /^[a-zA-Z0-9._]{1,30}$/, x: /^[a-zA-Z0-9_]{1,15}$/,
       facebook: /^[a-zA-Z0-9_.-]{1,100}$/, tiktok: /^[a-zA-Z0-9._]{1,24}$/,
-      youtube: /^[a-zA-Z0-9_.-]{3,30}$/, reddit: /^[a-zA-Z0-9_-]{3,20}$/ };
+      youtube: /^[a-zA-Z0-9_.-]{3,30}$/, reddit: /^[a-zA-Z0-9_-]{3,20}$/, linkedin: /^[a-z0-9-]{1,200}$/ };
     if (reserved[platform]?.includes(value)) return false;
     return !!patterns[platform]?.test(value);
   }
@@ -60,7 +63,11 @@ const PM_SOCIAL = (() => {
       type = 'id'; identifier = url.search.slice(4);
     } else {
       if (url.search || value.includes('?')) return null;
-      if (platform === 'reddit' && parts.length === 2 && ['u', 'user'].includes(parts[0])) identifier = parts[1];
+      if (platform === 'linkedin' && parts.length === 2 && parts[0] === 'in') {
+        if (!/^[a-z0-9-]+$/i.test(parts[1])) return null;
+        identifier = parts[1];
+      }
+      else if (platform === 'reddit' && parts.length === 2 && ['u', 'user'].includes(parts[0])) identifier = parts[1];
       else if (platform === 'youtube' && parts.length === 2 && parts[0] === 'channel') {
         type = 'id'; identifier = parts[1];
       } else if (parts.length === 1 && platform !== 'reddit') {
@@ -79,6 +86,12 @@ const PM_SOCIAL = (() => {
         ? { type: 'email', identifier: normalize('email', value) } : null;
     }
     const url = /^https?:\/\//i.test(value);
+    if (platform === 'linkedin') {
+      const profile = url ? profileURL(platform, value) : null;
+      if (!profile || !['auto', 'url', 'username'].includes(type)) return null;
+      if (allowed.includes('url')) return { type: 'url', identifier: `https://www.linkedin.com/in/${profile.identifier}/` };
+      return allowed.includes('username') ? profile : null;
+    }
     let result;
     if (url) {
       result = profileURL(platform, value);
@@ -126,6 +139,17 @@ const PM_SOCIAL = (() => {
     return !!json && !json.error && json.status !== 'error' &&
       (json.code === 0 || json.status === 'ok' || json.status === 'success' || json.success === true);
   }
+  function sameQuery(expected, actual) {
+    if (!actual || actual.platform !== expected.platform || typeof actual.identifier !== 'string') return false;
+    if (expected.platform === 'linkedin') {
+      const identity = query => query.identifier_type === 'url' ? profileURL('linkedin', query.identifier)?.identifier :
+        query.identifier_type === 'username' && valid('linkedin', 'username', query.identifier) ? normalize('username', query.identifier) : null;
+      const name = identity(expected);
+      return !!name && name === identity(actual);
+    }
+    return actual.identifier_type === expected.identifier_type &&
+      normalize(expected.identifier_type, expected.identifier) === normalize(actual.identifier_type, actual.identifier);
+  }
   function manualColumn(rows, indexes, delimiter, column, platform, type, allowed) {
     if (![':', ';', '|', '\t'].includes(delimiter) || !Number.isInteger(column) || column < 0 || column > 1000) throw new Error('Выберите разделитель и столбец');
     return indexes.map(index => {
@@ -143,6 +167,7 @@ const PM_SOCIAL = (() => {
     return 0;
   }
   function autoAction(job) {
+    if (job.polling) return null; // Ephemeral worker admission flag, never stored.
     const action = job.check?.id ? 'sc-refresh' : 'sc-submit';
     if (action === 'sc-submit' && job.rejected) return null;
     if (action === 'sc-refresh' && !['pending', 'running'].includes(job.check.status)) return null;
@@ -157,6 +182,6 @@ const PM_SOCIAL = (() => {
     return action;
   }
   return { defaults, fields, statuses, normalize, valid, rows, sample, types, serverSuccess, manualColumn,
-    profileURL, resolve, splitColumns, autoAction, resumeAttempts, gmailStatuses,
-    retryLimit, aiRetryLimit, retryDelay, apiInterval, apiMinuteLimit, apiMinuteWindow, pollInterval };
+    profileURL, resolve, splitColumns, autoAction, resumeAttempts, gmailStatuses, sameQuery,
+    retryLimit, aiRetryLimit, retryDelay, apiInterval, apiMinuteLimit, apiMinuteWindow, pollInterval, statusBatchLimit, resultBatchLimit };
 })();

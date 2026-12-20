@@ -54,6 +54,11 @@ function scReviewJobRequest(action, bidId, job, manual) {
   request.then(done, done);
   return request;
 }
+function scReviewPoll(manual = false) {
+  // sc-get marks in-flight jobs as polling; the worker also deduplicates slots.
+  // Do not block a healthy group's next cycle behind retries of another group.
+  return scReviewMessage({ action: 'sc-poll', manual });
+}
 function scReviewConnect() {
   if (!scReviewId || scReviewClosed) return;
   scReviewPort = chrome.runtime.connect({ name: 'pm-review:' + scReviewId + ':' + scReviewClient });
@@ -93,7 +98,9 @@ function scReviewRender() {
     if (entry.extractionError) scNode('p', entry.extractionError, article).className = 'error';
     if (entry.sourceStatus !== undefined && entry.sourceStatus !== entry.status) scNode('p', entry.sourceStatus === null ? 'Строка отсутствует в исходном списке' : `Конфликт: в админке статус ${scBidStatuses[entry.sourceStatus] || entry.sourceStatus}. Решение заблокировано`, article).className = 'error';
     const fields = entry.platform === 'gmail' ? [] : Object.entries(PM_SOCIAL.fields).filter(([field]) =>
-      !['avatar_url', 'profile_url', 'display_name', 'username', 'bio'].includes(field));
+      !['avatar_url', 'profile_url', 'display_name', 'username', 'bio'].includes(field) &&
+      !(entry.platform === 'linkedin' && field === 'following'))
+      .map(([field, label]) => [field, entry.platform === 'linkedin' && field === 'friends' ? 'Контакты' : label]);
     if (entry.platform === 'reddit' || entry.jobs.some(job => job.query.platform === 'reddit')) {
       fields.push(['post_karma', 'Карма постов'], ['comment_karma', 'Карма комментариев']);
     }
@@ -149,7 +156,8 @@ function scReviewRender() {
     const conflict = entry.sourceStatus !== undefined && entry.sourceStatus !== entry.status;
     if (scReviewPack.auto && entry.extractionState !== 'pending' &&
         (entry.extractionError || entry.extractionIssues?.length || !entry.jobs.length)) {
-      const manual = scNode('button', entry.platform === 'gmail' ? 'Выбрать столбец с адресом Gmail' : 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
+      const manual = scNode('button', entry.platform === 'gmail' ? 'Выбрать столбец с адресом Gmail' :
+        entry.platform === 'linkedin' ? 'Выбрать столбец со ссылкой LinkedIn' : 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
       manual.disabled = scReviewBusy || conflict || !scReviewSameStore || entry.status === '4';
       manual.onclick = () => scReviewManual(entry);
     }
@@ -189,14 +197,17 @@ async function scReviewQueue(action, automatic = false) {
   scReviewBusy = true; scReviewStop = false; scReviewRender(); scNotice('Очередь выполняется…');
   try {
     const requests = [];
+    let poll = false;
     for (const entry of scReviewPack.entries) for (let i = 0; i < entry.jobs.length; i++) {
       if (scReviewStop || scReviewClosed) break;
       const job = entry.jobs[i];
       const requestAction = action === 'sc-auto' ? PM_SOCIAL.autoAction(job) : action;
       if (!requestAction || (requestAction === 'sc-submit' ? job.check?.id || job.rejected : !job.check?.id)) continue;
       if (automatic && PM_SOCIAL.autoAction(job) !== requestAction) continue;
-      requests.push(scReviewJobRequest(requestAction, entry.bidId, i, !automatic));
+      if (requestAction === 'sc-refresh') poll = true;
+      else requests.push(scReviewJobRequest(requestAction, entry.bidId, i, !automatic));
     }
+    if (poll) requests.push(scReviewPoll(!automatic));
     const outcomes = await Promise.allSettled(requests);
     if (scReviewClosed) return;
     const failed = outcomes.filter(result => result.status === 'rejected');
@@ -260,12 +271,15 @@ async function scReviewPumpReady() {
   if (!scReviewPack?.auto || scReviewPack.aiPaused ||
       !scReviewSameStore || scReviewStop || scReviewClosed) return;
   const requests = [];
+  let poll = false;
   for (const entry of scReviewPack.entries) for (let i = 0; i < entry.jobs.length; i++) {
     const action = PM_SOCIAL.autoAction(entry.jobs[i]);
-    if (action && !scReviewJobRequests.has(`${entry.bidId}:${i}`)) {
+    if (action === 'sc-refresh') poll = true;
+    else if (action && !scReviewJobRequests.has(`${entry.bidId}:${i}`)) {
       requests.push(scReviewJobRequest(action, entry.bidId, i, false));
     }
   }
+  if (poll) requests.push(scReviewPoll(false));
   if (!requests.length) return;
   try { await Promise.allSettled(requests); }
   finally {

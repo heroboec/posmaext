@@ -76,10 +76,10 @@ test('settings accept Facebook category mapping without changing other platforms
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(plain((await w.send({ action: 'sc-config-get' }, optionsSender)).mapping), { ...plain(w.context.api.common.defaults), ...mapping });
 });
-test('default mappings: all nine categories are available before settings are saved', async () => {
+test('default mappings: all ten categories are available before settings are saved', async () => {
   const w = worker();
   const expected = { Instagram: 'instagram', Twitter: 'x', X: 'x', 'x.com(Twitter)': 'x',
-    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail' };
+    TikTok: 'tiktok', YouTube: 'youtube', Reddit: 'reddit', Facebook: 'facebook', Gmail: 'gmail', LinkedIn: 'linkedin' };
   assert.deepEqual(plain((await w.send({ action: 'sc-config-get' }, optionsSender)).mapping), expected);
   assert.deepEqual(plain((await w.send({ action: 'sc-public' }, contentSender)).mapping), expected);
 });
@@ -121,6 +121,34 @@ test('public platform catalog: compact API shape enables Gmail and socials; disa
     { platform: 'gmail', identifier_types: ['email'] },
     { platform: 'gmail', object_type: 'profile', operation: 'fetch', identifier_types: ['email'] },
   ], 'gmail')), ['email']);
+});
+test('bulk polling with IndexedDB preserves a concurrent paid submission and decisions', async () => {
+  const w = worker(); await w.setup(); const id = await w.create();
+  const pack = (await w.send({ action: 'sc-get', id })).package;
+  const acceptedId = webcrypto.randomUUID();
+  pack.entries[0].jobs[0].check = { id: acceptedId, status: 'pending', query: pack.entries[0].jobs[0].query };
+  await w.context.api.db.set('package:' + id, pack);
+  let finishPost;
+  w.context.fetch = (url, init) => {
+    if (url.endsWith('/checks')) return new Promise(resolve => { finishPost = () => resolve({
+      ok: true, status: 202, headers: new Headers(), json: async () => ({ id: webcrypto.randomUUID(), status: 'found', query: JSON.parse(init.body) }),
+    }); });
+    const body = JSON.parse(init.body);
+    return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: async () => ({
+      results: [{ id: acceptedId, status: 'found', ...(body.include_results ? { query: pack.entries[0].jobs[0].query, result: { data: { followers: 42 } } } : {}) }],
+    }) });
+  };
+  const post = w.send({ action: 'sc-submit', id, bidId: '42', job: 1, client: 'client' });
+  for (let i = 0; i < 30 && !finishPost; i++) await settle();
+  const poll = await w.send({ action: 'sc-poll', id, client: 'client', manual: false });
+  assert.equal(poll.ok, true, poll.error);
+  const during = (await w.send({ action: 'sc-get', id })).package;
+  assert.equal(during.entries[0].jobs[0].check.result.data.followers, 42);
+  assert.equal(during.entries[0].jobs[1].requestState, 'sending');
+  finishPost(); assert.equal((await post).ok, true);
+  const final = (await w.send({ action: 'sc-get', id })).package;
+  assert.ok(final.entries[0].jobs.every(j => j.check.status === 'found'));
+  assert.deepEqual(final.entries[0].jobs.map(j => j.key), pack.entries[0].jobs.map(j => j.key));
 });
 test('Gmail: temporary POST failure retries the same email and idempotency key through the common limiter', async () => {
   const w = worker(); await w.setup();
@@ -478,16 +506,16 @@ test('clock rollback without server cooldown still respects all 300 previous dis
   await restored.context.api.scApi('platforms');
   assert.equal(restored.requests[0].at - now, 60000);
 });
-test('automatic polling waits ten seconds per accepted job, including across restart; manual GET remains available', async () => {
+test('automatic polling waits four seconds per accepted job, including across restart; manual GET remains available', async () => {
   const w = worker(); await w.setup(); const id = await w.create();
   await w.send({ action: 'sc-submit', id, bidId: '42', job: 0, client: 'client' });
   const job = (await w.send({ action: 'sc-get', id })).package.entries[0].jobs[0];
-  assert.equal(job.nextPollAt, w.context.Date.now() + 10000);
+  assert.equal(job.nextPollAt, w.context.Date.now() + 4000);
   const restored = worker(w.indexedDB); restored.connect(id);
   assert.equal(restored.context.api.common.autoAction(job), null);
   assert.equal((await restored.send({ action: 'sc-refresh', id, bidId: '42', job: 0, client: 'client', manual: false })).ok, true);
   assert.equal(restored.requests.length, 0);
-  restored.advance(10000);
+  restored.advance(4000);
   assert.equal(restored.context.api.common.autoAction(job), 'sc-refresh');
   assert.equal((await restored.send({ action: 'sc-refresh', id, bidId: '42', job: 0, client: 'client', manual: false })).ok, true);
   assert.equal(restored.requests.length, 1);

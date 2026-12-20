@@ -20,6 +20,7 @@ async function scReviewManual(entry) {
   scNode('h2', `Выбор столбца · заявка #${entry.bidId}`, dialog).id = 'manual-title';
   scNode('p', 'Здесь показаны данные аккаунтов, включая возможные пароли и cookies. Не публикуйте их. ' +
     (entry.platform === 'gmail' ? 'Выбирайте только полный адрес аккаунта @gmail.com, не резервную почту и не пароль.' :
+      entry.platform === 'linkedin' ? 'Выбирайте только полную HTTPS-ссылку на личный профиль linkedin.com/in/…, не название, компанию или пароль.' :
       'Выбирайте публичный логин, ID или профильную ссылку, не почту или пароль.'), dialog).className = 'warning';
   scNode('p', 'Выбор применяется ко всем ещё нераспознанным строкам этой поставки. Уже найденные логины и проверки не изменяются. ИИ не вызывается; новые логины будут проверены Social Check автоматически, если очередь не приостановлена (проверки могут быть платными).', dialog);
   const status = scNode('p', 'Читаю полные строки из исходной вкладки…', dialog); status.setAttribute('role', 'status');
@@ -109,9 +110,11 @@ async function scReviewManual(entry) {
     const result = await scReviewMessage({ action: 'ai-manual-preview', bidId: entry.bidId });
     if (!host.isConnected) return;
     data = result;
-    scNode('option', data.platform === 'gmail' ? 'Авто: адрес Gmail' : 'Авто: логин, ID или ссылка', type).value = 'auto';
-    for (const value of data.types) scNode('option', value === 'email' ? 'Полный адрес Gmail' : value === 'username' ? 'Логин / ссылка' : 'ID / ссылка', type).value = value;
+    scNode('option', data.platform === 'gmail' ? 'Авто: адрес Gmail' : data.platform === 'linkedin' ? 'Авто: ссылка LinkedIn' : 'Авто: логин, ID или ссылка', type).value = 'auto';
+    for (const value of data.types) scNode('option', data.platform === 'linkedin' ? `Ссылка LinkedIn (${value})` :
+      value === 'email' ? 'Полный адрес Gmail' : value === 'username' ? 'Логин / ссылка' : 'ID / ссылка', type).value = value;
     status.textContent = data.platform === 'gmail' ? 'Принимаются только полные адреса @gmail.com. Ссылки и логины без домена не подходят; проверьте столбец, особенно если есть резервная почта.' :
+      data.platform === 'linkedin' ? 'Принимаются только личные профили https://www.linkedin.com/in/…. Компании, посты, ссылки с query/fragment и логины без ссылки не подходят.' :
       'Профильные HTTPS-ссылки преобразуются в логин или ID без открытия сайта. Двоеточие в https:// не делит столбец; остальные разделители внутри данных учитываются — проверьте предпросмотр.';
     render(true);
   } catch (e) { if (host.isConnected) { status.textContent = e.message; status.className = 'error'; } }
