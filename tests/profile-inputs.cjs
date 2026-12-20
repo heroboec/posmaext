@@ -6,16 +6,16 @@ const ctx = vm.createContext({ URL });
 vm.runInContext(fs.readFileSync('extension/social-common.js', 'utf8') + '\nglobalThis.common = PM_SOCIAL;', ctx);
 const common = ctx.common;
 const plain = value => JSON.parse(JSON.stringify(value));
-test('LinkedIn: only full personal-profile URLs, canonical query matching and catalog-constrained transport', () => {
+test('LinkedIn: personal-profile URLs and standalone usernames, canonical query matching and catalog-constrained transport', () => {
   const url = 'https://www.linkedin.com/in/example-person/';
   assert.equal(common.defaults.LinkedIn, 'linkedin');
-  for (const value of ['https://linkedin.com/in/Example-Person', url]) {
+  for (const value of ['https://linkedin.com/in/Example-Person', url, 'example-person']) {
     assert.deepEqual(plain(common.resolve('linkedin', 'auto', value, ['url', 'username'])), { type: 'url', identifier: url });
     assert.deepEqual(plain(common.resolve('linkedin', 'auto', value, ['username'])), { type: 'username', identifier: 'example-person' });
     assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },
       { platform: 'linkedin', identifier_type: 'username', identifier: 'example-person' }), true);
   }
-  for (const value of ['example-person', '123456', 'https://linkedin.com/company/example-person',
+  for (const value of ['Example Person', '123456', 'https://linkedin.com/company/example-person', 'https://linkedin.com/example-person',
     'https://linkedin.com/jobs/example-person', 'https://linkedin.com/in/example-person/posts', 'https://linkedin.com/in/@example-person/',
     'https://linkedin.com/in/example-person?tracking=1', 'https://linkedin.com/in/example-person#about',
     'http://linkedin.com/in/example-person', 'https://linkedin.com.evil.example/in/example-person',
@@ -24,6 +24,19 @@ test('LinkedIn: only full personal-profile URLs, canonical query matching and ca
     assert.equal(common.resolve('linkedin', 'auto', value), null, value);
   }
   assert.equal(common.resolve('linkedin', 'auto', url, []), null);
+  assert.deepEqual(plain(common.resolve('linkedin', 'username', 'demo-person-123456789', ['username'])),
+    { type: 'username', identifier: 'demo-person-123456789' });
+  assert.equal(common.resolve('linkedin', 'url', 'example-person', ['url']), null);
+  assert.equal(common.resolve('linkedin', 'auto', 'example-person', []), null);
+  assert.deepEqual(plain(common.manualColumn([
+    'demo-person-123456789:SYNTHETIC_PASSWORD',
+    'https://linkedin.com/in/demo-person-123456789/:SYNTHETIC_PASSWORD',
+    'Demo Person:SYNTHETIC_PASSWORD',
+  ], [0, 1, 2], ':', 0, 'linkedin', 'auto', ['url'])), [
+    { index: 0, type: 'url', identifier: 'https://www.linkedin.com/in/demo-person-123456789/' },
+    { index: 1, type: 'url', identifier: 'https://www.linkedin.com/in/demo-person-123456789/' },
+    { index: 2, type: null, identifier: null },
+  ]);
   assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },
     { platform: 'linkedin', identifier_type: 'username', identifier: 'someone-else' }), false);
   assert.equal(common.sameQuery({ platform: 'linkedin', identifier_type: 'url', identifier: url },

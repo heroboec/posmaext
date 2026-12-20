@@ -70,7 +70,7 @@ const PM_SOCIAL = (() => {
       else if (platform === 'reddit' && parts.length === 2 && ['u', 'user'].includes(parts[0])) identifier = parts[1];
       else if (platform === 'youtube' && parts.length === 2 && parts[0] === 'channel') {
         type = 'id'; identifier = parts[1];
-      } else if (parts.length === 1 && platform !== 'reddit') {
+      } else if (parts.length === 1 && !['reddit', 'linkedin'].includes(platform)) {
         identifier = parts[0];
         if (['tiktok', 'youtube'].includes(platform) && !identifier.startsWith('@')) return null;
         if (platform === 'facebook' && /^\d+$/.test(identifier)) type = 'id';
@@ -87,7 +87,9 @@ const PM_SOCIAL = (() => {
     }
     const url = /^https?:\/\//i.test(value);
     if (platform === 'linkedin') {
-      const profile = url ? profileURL(platform, value) : null;
+      const profile = url ? profileURL(platform, value) :
+        ['auto', 'username'].includes(type) && /^[a-z0-9-]+$/i.test(value) && !/^\d+$/.test(value) && valid(platform, 'username', value)
+          ? { type: 'username', identifier: normalize('username', value) } : null;
       if (!profile || !['auto', 'url', 'username'].includes(type)) return null;
       if (allowed.includes('url')) return { type: 'url', identifier: `https://www.linkedin.com/in/${profile.identifier}/` };
       return allowed.includes('username') ? profile : null;

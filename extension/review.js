@@ -157,7 +157,7 @@ function scReviewRender() {
     if (scReviewPack.auto && entry.extractionState !== 'pending' &&
         (entry.extractionError || entry.extractionIssues?.length || !entry.jobs.length)) {
       const manual = scNode('button', entry.platform === 'gmail' ? 'Выбрать столбец с адресом Gmail' :
-        entry.platform === 'linkedin' ? 'Выбрать столбец со ссылкой LinkedIn' : 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
+        entry.platform === 'linkedin' ? 'Выбрать столбец с логином / ссылкой LinkedIn' : 'Выбрать столбец с логином', actions); manual.className = 'pm-manual-open';
       manual.disabled = scReviewBusy || conflict || !scReviewSameStore || entry.status === '4';
       manual.onclick = () => scReviewManual(entry);
     }

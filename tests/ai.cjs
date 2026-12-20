@@ -63,7 +63,7 @@ test('AI: credentials protected, custom endpoint binding and HTTPS validation', 
   assert.equal((await w.send({ action: 'ai-config-get' }, options)).hasKey, false);
   assert.equal((await w.configure({ url: 'http://remote.example.test/' })).ok, false);
 });
-test('LinkedIn pipeline: built-in mapping, URL-only model prompt, canonical dedup and canonical API response', async () => {
+test('LinkedIn pipeline: built-in mapping, profile-specific model prompt, canonical dedup and canonical API response', async () => {
   for (const types of [['username', 'url'], ['username'], ['url']]) {
     const w = setup(); await w.configure();
     const config = await w.send({ action: 'sc-config-get' }, options);
@@ -74,15 +74,16 @@ test('LinkedIn pipeline: built-in mapping, URL-only model prompt, canonical dedu
     ] });
     assert.equal(run.ok, true, run.error);
     const urls = ['https://linkedin.com/in/Example-Person/', 'https://www.linkedin.com/in/example-person/'];
+    const identifiers = [...urls, 'example-person'];
     w.ctx.fetch = async (url, init) => {
       w.requests.push({ url, init });
       if (url.includes('/chat/completions')) {
         const prompt = JSON.parse(init.body).messages[0].content;
         assert.match(prompt, /LinkedIn PERSONAL PROFILE URL/);
-        assert.match(prompt, /NOT a bare username/);
+        assert.match(prompt, /standalone public LinkedIn username/);
         return { ok: true, status: 200, headers: new Headers(), json: async () => ({
-          choices: [{ message: { content: JSON.stringify({ accounts: urls.map((identifier, index) =>
-            ({ index, type: types.includes('url') ? 'url' : 'username', identifier })) }) } }],
+          choices: [{ message: { content: JSON.stringify({ accounts: identifiers.map((identifier, index) =>
+            ({ index, type: identifier.startsWith('https:') && types.includes('url') ? 'url' : 'username', identifier })) }) } }],
         }) };
       }
       return { ok: true, status: 202, headers: new Headers(), json: async () => ({ id: webcrypto.randomUUID(),
@@ -90,7 +91,7 @@ test('LinkedIn pipeline: built-in mapping, URL-only model prompt, canonical dedu
         result: { data: { followers: 0, friends: 12, following: 12, registration_date: '2020-05' } },
       }) };
     };
-    const result = await w.extract(run, '42', urls.map(url => url + ':SYNTHETIC_PASSWORD'));
+    const result = await w.extract(run, '42', identifiers.map(value => value + ':SYNTHETIC_PASSWORD'));
     assert.equal(result.ok, true, result.error);
     const jobs = (await w.ctx.db.get('package:' + run.id)).entries[0].jobs;
     assert.equal(jobs.length, 1);
@@ -101,7 +102,7 @@ test('LinkedIn pipeline: built-in mapping, URL-only model prompt, canonical dedu
     const submitted = await w.send({ action: 'sc-submit', id: run.id, bidId: '42', job: 0, client: 'client' },
       { url: 'chrome-extension://test/review.html' });
     assert.equal(submitted.ok, true, submitted.error);
-    assert.equal(w.requests.length, 2, 'One AI call and one paid submission, not a check per alias URL');
+    assert.equal(w.requests.length, 2, 'One AI call and one paid submission, not a check per alias URL/login');
     assert.equal((await w.ctx.db.get('package:' + run.id)).entries[0].jobs[0].key, jobs[0].key);
   }
 });
@@ -114,6 +115,23 @@ test('LinkedIn AI never builds a URL from a bare login, another row or secret bl
       accounts: [{ index: 0, type: 'url', identifier: 'https://linkedin.com/in/example-person/' }],
     }) } }] }, [row], 'linkedin', ['url']));
   }
+});
+test('LinkedIn AI accepts a literal no-space slug but not email fragments, URL fragments, JSON, tokens or guesses', () => {
+  const w = setup(); vm.runInContext('globalThis.parseLinkedIn = aiParse;', w.ctx);
+  const slug = 'demo-person-123456789';
+  const response = identifier => ({ choices: [{ message: { content: JSON.stringify({
+    accounts: [{ index: 0, type: 'username', identifier }],
+  }) } }] });
+  const parsed = w.ctx.parseLinkedIn(response(slug), [slug + ':SYNTHETIC_PASSWORD'], 'linkedin', ['username']);
+  assert.equal(parsed.jobs[0].query.identifier, slug);
+  assert.equal(parsed.jobs[0].query.identifier_type, 'username');
+  for (const row of [slug + '@example.test:SYNTHETIC_PASSWORD', `https://linkedin.com/in/${slug}/:SYNTHETIC_PASSWORD`,
+    `{"username":"${slug}"}`, 'token=' + slug, 'prefix-' + slug, 'someone-else-987654321:SYNTHETIC_PASSWORD']) {
+    assert.throws(() => w.ctx.parseLinkedIn(response(slug), [row], 'linkedin', ['username']), row);
+  }
+  const unresolved = w.ctx.parseLinkedIn(response(null), ['first-person-123:second-person-456'], 'linkedin', ['username']);
+  assert.equal(unresolved.jobs.length, 0);
+  assert.equal(unresolved.issues.length, 1);
 });
 test('LinkedIn manual recovery preserves existing URL job/key if the catalog later offers only username', async () => {
   const w = setup(); await w.configure();

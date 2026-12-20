@@ -321,7 +321,7 @@ test('hundreds of ready accepted jobs use one worker poll message and do not dup
     assert.equal(s.w.document.getElementById('refresh').disabled, false);
   } finally { s.dom.window.close(); }
 });
-test('LinkedIn table labels connections correctly and manual chooser requires a personal-profile URL', async () => {
+test('LinkedIn table labels connections correctly and manual chooser accepts a profile URL or standalone username', async () => {
   const profile = job('found');
   profile.query = { platform: 'linkedin', identifier_type: 'url', identifier: 'https://www.linkedin.com/in/example-person/' };
   profile.check.result.data.friends = 0; profile.check.result.data.following = 0;
@@ -339,7 +339,8 @@ test('LinkedIn table labels connections correctly and manual chooser requires a 
     }) : send(msg);
     s.w.document.querySelector('.pm-manual-open').click(); await settle();
     const root = s.w.document.querySelector('.pm-modal-backdrop').shadowRoot;
-    assert.match(root.textContent, /полную HTTPS-ссылку на личный профиль/);
+    assert.match(root.textContent, /HTTPS-ссылку на личный профиль/);
+    assert.match(root.textContent, /публичный логин без пробелов/);
     const column = root.querySelector('.pm-manual-column'); column.value = '0'; column.dispatchEvent(new s.w.Event('change'));
     assert.equal(root.querySelector('.pm-manual-apply').disabled, false);
     root.querySelector('.pm-manual-apply').click(); await settle();
