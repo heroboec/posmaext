@@ -4,6 +4,13 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
 const settle = async () => { for (let i = 0; i < 15; i++) await new Promise(resolve => setImmediate(resolve)); };
+async function waitFor(condition) {
+  const deadline = Date.now() + 10000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, 'Timed out waiting for asynchronous worker progress');
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+}
 const review = { url: 'chrome-extension://synthetic/review.html?id=synthetic' };
 const options = { url: 'chrome-extension://synthetic/options.html' };
 function worker(saved = new Map()) {
@@ -167,14 +174,14 @@ test('batch polling deduplicates IDs and simultaneous tabs; Gmail terminal detai
   const pending = [];
   w.context.fetch = (url, init) => new Promise(resolve => { w.requests.push({ url, init }); pending.push({ resolve, body: JSON.parse(init.body) }); });
   const first = w.poll(id);
-  for (let i = 0; i < 30 && !pending.length; i++) await settle();
+  await waitFor(() => pending.length > 0);
   w.attach(id, 'second');
   const second = w.poll(id, { client: 'second' });
   await settle();
   assert.equal(pending.length, 1);
   assert.equal(pending[0].body.ids.length, 1);
   pending[0].resolve(w.respond(pending[0].body.ids, false));
-  for (let i = 0; i < 30 && pending.length < 2; i++) await settle();
+  await waitFor(() => pending.length >= 2);
   assert.equal(pending[1].body.ids.length, 1);
   pending[1].resolve(w.respond(pending[1].body.ids, true));
   assert.equal((await first).ok, true); assert.equal((await second).ok, true);
@@ -334,7 +341,7 @@ test('a slow status group does not block ready results or the next poll of a hea
     return request(url, init);
   };
   const first = w.poll(id);
-  for (let i = 0; i < 30 && w.pack(id).entries[0].jobs[249].requestState !== 'confirmed'; i++) await settle();
+  await waitFor(() => w.pack(id).entries[0].jobs[249].requestState === 'confirmed');
   const loaded = await w.send({ action: 'sc-get', id });
   assert.equal(loaded.package.entries[0].jobs[0].polling, true);
   assert.equal(loaded.package.entries[0].jobs[249].polling, undefined);
@@ -342,7 +349,7 @@ test('a slow status group does not block ready results or the next poll of a hea
   for (const job of w.pack(id).entries[0].jobs.slice(200)) w.states.get(job.check.id).status = 'found';
   w.advance(4000);
   const second = w.poll(id);
-  for (let i = 0; i < 30 && w.pack(id).entries[0].jobs[249].check.status !== 'found'; i++) await settle();
+  await waitFor(() => w.pack(id).entries[0].jobs[249].check.status === 'found');
   assert.equal(w.pack(id).entries[0].jobs[249].check.status, 'found', 'Healthy group must finish before the slow group responds');
   assert.equal(w.requests.filter(r => JSON.parse(r.init.body).ids.length === 200).length, 1, 'Slow group is not duplicated');
   release();
