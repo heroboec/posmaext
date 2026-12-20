@@ -109,9 +109,38 @@ function scReviewSupplier(entry, article) {
     scNode('dt', label, field); scNode('dd', scValue(value), field);
   }
 }
+function scReviewCopyAccounts(entry, article) {
+  const identifiers = entry.jobs.map(job => job.query?.identifier)
+    .filter(value => typeof value === 'string' && value.trim());
+  const block = scNode('div', undefined, article); block.className = 'accounts-copy';
+  const copy = scNode('button', `Скопировать проверяемые аккаунты (${identifiers.length})`, block);
+  copy.className = 'accounts-copy-button'; copy.disabled = !identifiers.length;
+  copy.title = 'Логины / ID / ссылки из таблицы этой поставки, по одному на строку, без паролей и токенов';
+  const feedback = scNode('span', '', block); feedback.setAttribute('role', 'status');
+  copy.onclick = async () => {
+    const text = identifiers.join('\n');
+    copy.disabled = true;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      if (feedback.isConnected) feedback.textContent = `Скопировано: ${identifiers.length}`;
+      else scNotice(`Скопировано аккаунтов: ${identifiers.length}`);
+    } catch (_) {
+      if (block.isConnected) {
+        let fallback = block.querySelector('textarea');
+        if (!fallback) {
+          fallback = scNode('textarea', undefined, block); fallback.className = 'accounts-copy-fallback';
+          fallback.readOnly = true; fallback.setAttribute('aria-label', 'Проверяемые аккаунты для копирования');
+        }
+        fallback.value = text; fallback.focus(); fallback.select();
+        feedback.textContent = 'Список выделен — нажмите Ctrl+C или ⌘C';
+      } else scNotice('Не удалось скопировать. Повторите копирование в карточке поставки.');
+    } finally { copy.disabled = false; }
+  };
+}
 function scReviewRender() {
   // Keep the selected email stable for manual copy, without pausing any polling.
-  if (document.activeElement?.classList.contains('supplier-email')) return;
+  if (document.activeElement?.matches('.supplier-email, .accounts-copy-fallback')) return;
   document.getElementById('controls').hidden = false;
   document.getElementById('summary').textContent = `Пакет ${scReviewPack.id} · заявок: ${scReviewPack.entries.length} · вкладка админки: ${scReviewPack.tabId}` +
     (scReviewSameStore ? '' : ' · URL/ключ магазина изменились — запросы API заблокированы');
@@ -139,6 +168,7 @@ function scReviewRender() {
     summary.title = 'Количество и сумма из строки «загружено» в исходной странице';
     scReviewSupplier(entry, article);
     scNode('p', `${entry.jobs.length} аккаунтов · ${entry.pageRows ?? '—'} полных строк в разметке`, article);
+    scReviewCopyAccounts(entry, article);
     if (entry.extractionState === 'pending') scNode('p', 'ИИ определяет логины: первая попытка и до 3 повторов. Уже найденные логины проверяются независимо. Если подготовка прервана, нажмите «Повторить извлечение».', article);
     if (entry.extractionError) scNode('p', entry.extractionError, article).className = 'error';
     if (entry.sourceStatus !== undefined && entry.sourceStatus !== entry.status) scNode('p', entry.sourceStatus === null ? 'Строка отсутствует в исходном списке' : `Конфликт: в админке статус ${scBidStatuses[entry.sourceStatus] || entry.sourceStatus}. Решение заблокировано`, article).className = 'error';

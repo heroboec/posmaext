@@ -26,3 +26,5 @@ th { background:#f1f5f9; } .scroll { overflow:auto; } .hint { color:#64748b; } #
 .supply-summary { display:flex; flex-wrap:wrap; gap:12px 28px; margin:12px 0; }
 .supply-summary dt { color:#64748b; font-size:12px; }
 .supply-summary dd { margin:0; font-size:16px; font-weight:600; }
+.accounts-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0; }
+.accounts-copy-fallback { width:100%; min-height:100px; font:inherit; }

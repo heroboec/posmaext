@@ -33,6 +33,49 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('copy accounts includes every query identifier in card order regardless of result, without secrets or network requests', async () => {
+  const profiles = ['found', 'not_found', 'pending', 'error'].map((status, i) => ({
+    ...job(status), query: { platform: 'instagram', identifier_type: 'username', identifier: `demo_profile_${i}` },
+    raw: 'SYNTHETIC_PASSWORD:SYNTHETIC_TOKEN',
+  }));
+  const s = await review(profiles);
+  try {
+    Object.defineProperty(s.w.document, 'hidden', { value: false, configurable: true });
+    s.pack.entries.push({ ...structuredClone(s.pack.entries[0]), bidId: '43',
+      jobs: [{ ...job('found'), query: { identifier: 'other_supplier_profile' } }] });
+    await s.intervals[0](); await settle();
+    const copied = [];
+    Object.defineProperty(s.w.navigator, 'clipboard', { value: { writeText: async text => copied.push(text) } });
+    const before = s.messages.length;
+    const buttons = s.w.document.querySelectorAll('.accounts-copy-button');
+    assert.equal(buttons.length, 2);
+    buttons[0].click(); await settle();
+    buttons[1].click(); await settle();
+    assert.deepEqual(copied, ['demo_profile_0\ndemo_profile_1\ndemo_profile_2\ndemo_profile_3', 'other_supplier_profile']);
+    assert.equal(s.messages.length, before);
+    assert.doesNotMatch(copied.join('\n'), /SYNTHETIC_PASSWORD|SYNTHETIC_TOKEN/);
+  } finally { s.dom.window.close(); }
+});
+test('empty card cannot copy; clipboard failure selects all identifiers and preserves selection during polling', async () => {
+  const empty = await review([]);
+  try { assert.equal(empty.w.document.querySelector('.accounts-copy-button').disabled, true); }
+  finally { empty.dom.window.close(); }
+  const s = await review([job('found')]);
+  try {
+    Object.defineProperty(s.w.document, 'hidden', { value: false, configurable: true });
+    Object.defineProperty(s.w.navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Synthetic denied'); } } });
+    s.w.document.querySelector('.accounts-copy-button').click(); await settle();
+    const fallback = s.w.document.querySelector('.accounts-copy-fallback');
+    assert.equal(fallback.value, 'test_profile');
+    assert.equal(s.w.document.activeElement, fallback);
+    assert.equal(fallback.selectionStart, 0); assert.equal(fallback.selectionEnd, fallback.value.length);
+    await s.intervals[0](); await settle();
+    assert.equal(s.w.document.querySelector('.accounts-copy-fallback'), fallback);
+    fallback.blur();
+    await s.intervals[0](); await settle();
+    assert.equal(s.w.document.querySelector('.accounts-copy-fallback'), null);
+  } finally { s.dom.window.close(); }
+});
 test('shipment quantity/full amount are separate from checked-account and preview counts, with zero and missing values preserved', async () => {
   for (const [supply, expected] of [
     [{ quantity: 1250, total: '3 210,50 USD' }, ['1250', '3 210,50 USD']],
