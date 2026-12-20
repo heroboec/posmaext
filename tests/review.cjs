@@ -16,6 +16,9 @@ async function review(jobs, failSubmit = false, extra = {}) {
     messages.push(msg);
     if (msg.action === 'sc-list') return { ok: true, packages: extra.packages || [] };
     if (msg.action === 'sc-get') return { ok: true, package: structuredClone(pack), sameStore: true, apiQueue: extra.apiQueue };
+    if (msg.action === 'sc-sync' && extra.syncSupply) {
+      pack.entries[0].supply = structuredClone(extra.syncSupply); return { ok: true };
+    }
     if (msg.action === 'sc-diagnostics') return { ok: true, diagnostics: extra.diagnostics || { available: false, rowChoices: [], rows: [], ai: [], social: [] } };
     if (msg.action === 'ai-manual-preview') return { ok: true, rows: [{ index: 1, value: 'mail@example.test|manual_profile|SYNTHETIC_PASSWORD' },
       { index: 2, value: 'mail@example.test||SYNTHETIC_PASSWORD' }], digest: 'synthetic-digest', runId: 'synthetic-run', types: ['username'], platform: 'instagram' };
@@ -30,6 +33,32 @@ async function review(jobs, failSubmit = false, extra = {}) {
 }
 const job = status => ({ query: { platform: 'instagram', identifier_type: 'username', identifier: 'test_profile' }, key: 'synthetic-key',
   check: { id: 'synthetic-check', status, query: {}, result: { data: { followers: 0, bio: null } } } });
+test('shipment quantity/full amount are separate from checked-account and preview counts, with zero and missing values preserved', async () => {
+  for (const [supply, expected] of [
+    [{ quantity: 1250, total: '3 210,50 USD' }, ['1250', '3 210,50 USD']],
+    [{ quantity: 0, total: '0,00 USD' }, ['0', '0,00 USD']],
+    [null, ['Нет данных', 'Нет данных']],
+  ]) {
+    const s = await review([job('found')], false, { entry: { supply, pageRows: 5 } });
+    try {
+      const summary = s.w.document.querySelector('.supply-summary');
+      assert.deepEqual([...summary.querySelectorAll('dd')].map(n => n.textContent), expected);
+      assert.match(summary.textContent, /Товаров в поставке/);
+      assert.match(summary.textContent, /Полная сумма поставки/);
+      assert.equal(s.w.document.querySelectorAll('.accounts-table tbody tr').length, 1);
+      assert.match(s.w.document.querySelector('article').textContent, /5 полных строк/);
+    } finally { s.dom.window.close(); }
+  }
+});
+test('opening a package from the previous release backfills shipment totals even when supplier metadata already exists', async () => {
+  const s = await review([job('found')], false, { entry: { supplier: { email: 'supplier@example.test' } },
+    syncSupply: { quantity: 1250, total: '3 210,50 USD' } });
+  try {
+    assert.ok(s.messages.some(m => m.action === 'sc-sync'));
+    assert.deepEqual([...s.w.document.querySelectorAll('.supply-summary dd')].map(n => n.textContent), ['1250', '3 210,50 USD']);
+    assert.equal(s.messages.some(m => ['sc-submit', 'sc-poll', 'sc-refresh', 'ai-extract'].includes(m.action)), false);
+  } finally { s.dom.window.close(); }
+});
 test('supplier snapshot is rendered per card with full copyable email, zero statistics and no invented missing values', async () => {
   const supplier = { email: 'supplier@example.test', totalBids: 0, rejectedBids: 0, rejectedPercent: 0, totalPaid: '0,00 USD' };
   const s = await review([job('found')], false, { entry: { supplier } });

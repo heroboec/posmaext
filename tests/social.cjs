@@ -154,21 +154,26 @@ test('source sync backfills supplier snapshots for old packages without HTTP, re
   const w = worker(); await w.setup(); const id = await w.create();
   const before = (await w.send({ action: 'sc-get', id })).package;
   delete before.entries[0].supplier;
+  delete before.entries[0].supply;
   await w.context.api.db.set('package:' + id, before);
   const supplier = { email: 'supplier@example.test', totalBids: 0, rejectedBids: 0, rejectedPercent: 0, totalPaid: '0,00 USD' };
-  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier }] });
+  const supply = { quantity: 1250, total: '3 210,50 USD' };
+  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier, supply }] });
   assert.equal((await w.send({ action: 'sc-sync', id })).ok, true);
   let after = (await w.send({ action: 'sc-get', id })).package;
   assert.deepEqual(after.entries[0].supplier, supplier);
+  assert.deepEqual(after.entries[0].supply, supply);
   assert.deepEqual(after.entries[0].jobs, before.entries[0].jobs);
   w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2' }] });
   await w.send({ action: 'sc-sync', id });
   after = (await w.send({ action: 'sc-get', id })).package;
   assert.deepEqual(after.entries[0].supplier, supplier, 'Older content script must not erase the saved supplier');
-  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier: null }] });
+  assert.deepEqual(after.entries[0].supply, supply, 'Older content script must not erase the saved shipment');
+  w.context.chrome.tabs.sendMessage = async () => ({ ok: true, entries: [{ bidId: '42', status: '2', supplier: null, supply: null }] });
   await w.send({ action: 'sc-sync', id });
   after = (await w.send({ action: 'sc-get', id })).package;
   assert.equal(after.entries[0].supplier, null);
+  assert.equal(after.entries[0].supply, null);
   assert.equal(w.requests.length, 0, 'Supplier sync must never call the paid API');
 });
 test('Gmail: temporary POST failure retries the same email and idempotency key through the common limiter', async () => {

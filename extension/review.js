@@ -130,6 +130,13 @@ function scReviewRender() {
     scNode('h2', `Заявка #${entry.bidId} — ${scBidStatuses[entry.status] || entry.status}`, article);
     scNode('p', `${entry.category} / ${entry.subcategory || 'Подкатегория не указана'}`, article);
     if (entry.title) scNode('h3', entry.title, article);
+    const supply = PM_SOCIAL.cleanSupply(entry.supply) || {};
+    const summary = scNode('dl', undefined, article); summary.className = 'supply-summary';
+    for (const [label, value] of [['Товаров в поставке', supply.quantity], ['Полная сумма поставки', supply.total]]) {
+      const field = scNode('div', undefined, summary);
+      scNode('dt', label, field); scNode('dd', scValue(value), field);
+    }
+    summary.title = 'Количество и сумма из строки «загружено» в исходной странице';
     scReviewSupplier(entry, article);
     scNode('p', `${entry.jobs.length} аккаунтов · ${entry.pageRows ?? '—'} полных строк в разметке`, article);
     if (entry.extractionState === 'pending') scNode('p', 'ИИ определяет логины: первая попытка и до 3 повторов. Уже найденные логины проверяются независимо. Если подготовка прервана, нажмите «Повторить извлечение».', article);
@@ -299,7 +306,7 @@ async function scReviewInit() {
   }
   if (scReviewId) {
     scReviewConnect(); await scReviewLoad();
-    if (scReviewPack.entries.some(entry => !Object.hasOwn(entry, 'supplier'))) {
+    if (scReviewPack.entries.some(entry => !Object.hasOwn(entry, 'supplier') || !Object.hasOwn(entry, 'supply'))) {
       await scReviewMessage({ action: 'sc-sync' }).then(scReviewLoad).catch(() => {});
     }
     await scReviewAutomatic();

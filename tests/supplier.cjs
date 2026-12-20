@@ -33,7 +33,7 @@ async function setup(html) {
   w.fetch = () => { throw new Error('Reading supplier metadata must not use HTTP'); };
   w.eval(['rejection-reasons.js', 'social-common.js', 'content.js', 'social-content.js']
     .map(file => fs.readFileSync('extension/' + file, 'utf8')).join('\n') +
-    '\nglobalThis.supplierTest = { read: pmSocialSupplier, metadata: pmSocialMetadata };');
+    '\nglobalThis.supplierTest = { read: pmSocialSupplier, supply: pmSocialSupply, metadata: pmSocialMetadata };');
   await new Promise(resolve => setImmediate(resolve));
   const item = id => ({ row: w.document.querySelector(`[data-bid-id-show-section="${id}"]`).closest('tr'), bidId: String(id),
     select: w.document.querySelector('#status_id' + id) });
@@ -88,4 +88,39 @@ test('supplier storage whitelist excludes arbitrary account data and invalid num
   for (const value of [undefined, null, [], {}, { email: 'truncated...' }, { email: 'supplier@example.test:SYNTHETIC_SECRET' },
     { totalBids: '' }, { totalBids: true }, { rejectedBids: -1 }, { rejectedPercent: 101 }, { rejectedPercent: '' },
     { totalPaid: 'SYNTHETIC_TOKEN' }]) assert.equal(clean(value), null);
+});
+const supplyDetails = (id, uploaded = '1&nbsp;250&nbsp;шт.&nbsp;(3&nbsp;210,50&nbsp;USD)') => `<tr class="tr-hidden-bid tr-hidden-bid-${id}" style="display:none"><td>
+  <div class="bids-table-new-section-4"><span class="bids-table-view-accounts-selled-icon"></span><span>продано:</span><span>500 шт. (100,00 USD)</span></div>
+  <div class="bids-table-new-section-4"><span class="bids-table-new-uploaded-icon"></span><span>загружено:</span><span>${uploaded}</span></div>
+  <div class="bids-table-new-section-4"><span class="bids-table-view-accounts-exist-icon"></span><span>осталось:</span><span>750 шт. (200,00 USD)</span></div>
+  </td></tr>`;
+test('shipment quantity and full amount come only from the own uploaded row, never sold/remaining/preview counts', async () => {
+  const s = await setup(row(42) + supplyDetails(42));
+  try {
+    const expected = { quantity: 1250, total: '3 210,50 USD' };
+    assert.deepEqual(plain(s.w.supplierTest.supply(s.item(42))), expected);
+    assert.deepEqual(plain(s.w.supplierTest.metadata(s.item(42), 'instagram').supply), expected);
+    const snapshot = await s.snapshot([42]);
+    assert.deepEqual(plain(snapshot.entries[0].supply), expected);
+    s.w.document.querySelector('.bids-table-new-uploaded-icon').closest('.bids-table-new-section-4').remove();
+    assert.equal(s.w.supplierTest.supply(s.item(42)), null, 'Remaining/sold amounts are not a fallback for the full shipment');
+    assert.equal(s.w.document.querySelector('.tr-hidden-bid').style.display, 'none');
+  } finally { s.dom.window.close(); }
+});
+test('shipment data preserves zeros, distinguishes missing amount, and never borrows another bid details', async () => {
+  const s = await setup(row(42) + supplyDetails(999) + row(43) + supplyDetails(43, '0 шт. (0,00 USD)') +
+    row(44) + supplyDetails(44, '15 шт.'));
+  try {
+    assert.equal(s.w.supplierTest.supply(s.item(42)), null);
+    assert.deepEqual(plain(s.w.supplierTest.supply(s.item(43))), { quantity: 0, total: '0,00 USD' });
+    assert.deepEqual(plain(s.w.supplierTest.supply(s.item(44))), { quantity: 15, total: null });
+  } finally { s.dom.window.close(); }
+});
+test('shipment storage accepts only explicit valid quantity/money fields without calculation or extra data', () => {
+  const clean = commonContext.common.cleanSupply;
+  assert.deepEqual(plain(clean({ quantity: '1\u00a0250', total: '3\u00a0210,50 USD', secret: 'SYNTHETIC_IGNORED' })),
+    { quantity: 1250, total: '3 210,50 USD' });
+  assert.deepEqual(plain(clean({ quantity: 15, price: '2,00 USD' })), { quantity: 15, total: null });
+  for (const value of [null, {}, [], { quantity: '' }, { quantity: false }, { quantity: -1 }, { quantity: 1.5 },
+    { total: 'SYNTHETIC_TOKEN' }]) assert.equal(clean(value), null);
 });

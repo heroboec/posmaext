@@ -294,22 +294,24 @@ test('AI: uses full row with title and fallback format; persists only verified l
 test('supplier email/statistics stay local: persisted with the package but absent from AI/API payloads and diagnostics', async () => {
   const w = setup(); await w.configure();
   const supplier = { email: 'supplier@example.test', totalBids: 70, rejectedBids: 7, rejectedPercent: 10, totalPaid: '1 234,50 USD' };
+  const supply = { quantity: 1250, total: '3 210,50 USD' };
   const run = await w.send({ action: 'sc-auto-create', packageId: webcrypto.randomUUID(), entries: [
     { bidId: '42', status: '2', category: 'Instagram', platform: 'instagram', title: 'Synthetic title', properties: [],
-      supplier: { ...supplier, password: 'SYNTHETIC_IGNORED_SECRET' } },
+      supplier: { ...supplier, password: 'SYNTHETIC_IGNORED_SECRET' }, supply },
   ] });
   assert.equal(run.ok, true, run.error);
   assert.equal((await w.extract(run)).ok, true);
   const pack = await w.ctx.db.get('package:' + run.id);
   assert.deepEqual(pack.entries[0].supplier, supplier);
+  assert.deepEqual(pack.entries[0].supply, supply);
   assert.doesNotMatch(JSON.stringify(pack), /SYNTHETIC_IGNORED_SECRET/);
-  assert.doesNotMatch(w.requests[0].init.body, /supplier@example|totalBids|totalPaid/);
+  assert.doesNotMatch(w.requests[0].init.body, /supplier@example|totalBids|totalPaid|"supply"|"quantity"/);
   const diagnostics = await w.send({ action: 'sc-diagnostics', id: run.id, bidId: '42', job: 0 }, { url: 'chrome-extension://test/review.html' });
-  assert.doesNotMatch(JSON.stringify(diagnostics), /supplier@example|totalBids|totalPaid/);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /supplier@example|totalBids|totalPaid|"supply"|"quantity"/);
   w.connect(run.id);
   w.ctx.fetch = async (url, init) => {
     assert.ok(url.endsWith('/checks'));
-    assert.doesNotMatch(init.body, /supplier@example|totalBids|totalPaid/);
+    assert.doesNotMatch(init.body, /supplier@example|totalBids|totalPaid|"supply"|"quantity"/);
     return { ok: true, status: 202, headers: new Headers(), json: async () => ({
       id: webcrypto.randomUUID(), status: 'pending', query: JSON.parse(init.body),
     }) };

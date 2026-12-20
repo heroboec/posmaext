@@ -195,6 +195,7 @@ function scCleanEntry(entry) {
   const text = v => String(v ?? '').slice(0, 2000);
   return { bidId: entry.bidId, status: text(entry.status), category: text(entry.category), subcategory: text(entry.subcategory), platform: entry.platform,
     supplier: PM_SOCIAL.cleanSupplier(entry.supplier),
+    supply: PM_SOCIAL.cleanSupply(entry.supply),
     column: Number(entry.column), type: entry.type, pageRows: Number(entry.pageRows),
     properties: (entry.properties || []).slice(0, 100).map(p => ({ label: text(p.label), value: text(p.value) })),
     jobs: entry.identifiers.map(identifier => ({ query: { platform: entry.platform, identifier_type: entry.type, identifier }, key: crypto.randomUUID() })) };
@@ -369,6 +370,7 @@ async function scHandle(msg, sender) {
       const current = result.entries.find(e => e.bidId === entry.bidId);
       entry.sourceStatus = current?.status ?? null;
       if (current && Object.hasOwn(current, 'supplier')) entry.supplier = PM_SOCIAL.cleanSupplier(current.supplier);
+      if (current && Object.hasOwn(current, 'supply')) entry.supply = PM_SOCIAL.cleanSupply(current.supply);
     }
     await scSave(pack); return {};
   }

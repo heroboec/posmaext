@@ -226,6 +226,7 @@ async function scAutoCreate(msg, sender) {
       return { bidId: e.bidId, status: text(e.status), category: text(e.category), subcategory: text(e.subcategory),
         platform: e.platform, title: text(e.title), description: text(e.description), format: text(e.format),
         supplier: PM_SOCIAL.cleanSupplier(e.supplier),
+        supply: PM_SOCIAL.cleanSupply(e.supply),
         properties: (e.properties || []).slice(0, 100).map(p => ({ label: text(p.label), value: text(p.value) })),
         extractionState: 'pending', extractionComplete: false, jobs: [] };
     });

@@ -23,3 +23,6 @@ th { background:#f1f5f9; } .scroll { overflow:auto; } .hint { color:#64748b; } #
 .supplier-stats { display:flex; flex-wrap:wrap; gap:12px 28px; margin:8px 0 0; }
 .supplier-stats dt { color:#64748b; font-size:12px; }
 .supplier-stats dd { margin:0; font-weight:600; }
+.supply-summary { display:flex; flex-wrap:wrap; gap:12px 28px; margin:12px 0; }
+.supply-summary dt { color:#64748b; font-size:12px; }
+.supply-summary dd { margin:0; font-size:16px; font-weight:600; }

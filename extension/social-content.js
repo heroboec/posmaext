@@ -59,6 +59,16 @@ function pmSocialSupplier(item) {
     totalBids: value('общее количество'), rejectedBids: value('отклоненные'),
     rejectedPercent: value('% отклоненных'), totalPaid: value('сумма всех выплат партнеру') });
 }
+function pmSocialSupply(item) {
+  const uploaded = pmSocialDetails(item)?.querySelector('.bids-table-new-uploaded-icon')?.closest('.bids-table-new-section-4');
+  if (!uploaded) return null;
+  for (const node of uploaded.children) {
+    const text = node.textContent.replace(/\s+/g, ' ').trim();
+    const match = text.match(/^(\d[\d ]*)\s*шт\.?(?:\s*\(([^()]*)\))?$/i);
+    if (match) return PM_SOCIAL.cleanSupply({ quantity: match[1], total: match[2] });
+  }
+  return null;
+}
 function pmSocialMetadata(item, platform) {
   const details = pmSocialDetails(item);
   const properties = [];
@@ -81,7 +91,7 @@ function pmSocialMetadata(item, platform) {
   const category = pmGetRowCategory(item.row);
   return { bidId: item.bidId, status: item.select.value, category: category?.name || '',
     subcategory: (item.row.querySelector('[data-section-subcategory]')?.textContent || categorySpans[1]?.textContent || category?.subcategory || '').replace(/^[\s\\/]+/, '').trim(),
-    platform, title, description, format, properties, supplier: pmSocialSupplier(item) };
+    platform, title, description, format, properties, supplier: pmSocialSupplier(item), supply: pmSocialSupply(item) };
 }
 function pmSocialAccountPreview(item) {
   // Never read another bid's preview, the shortened visible text or arbitrary data-value.
@@ -222,7 +232,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       return { entries: msg.entries.map(e => {
         const current = currentRows.get(e.bidId);
         return { bidId: e.bidId, status: current?.select.value ?? null,
-          ...(current ? { supplier: pmSocialSupplier(current) } : {}) };
+          ...(current ? { supplier: pmSocialSupplier(current), supply: pmSocialSupply(current) } : {}) };
       }) };
     }
     if (msg.command === 'account-preview') {
